@@ -59,7 +59,7 @@ export type AttestationVerifier = (doc: Buffer, opts?: { now?: number }) => Atte
 
 export interface TeeVerifyInput {
   expectedPcr0: string; // hex,审计公布、可由 reproducible-build 复算
-  responseBody: Buffer; // 上游原始响应体(已剥 tee.proof + 经签名哈希证明的传输 keepalive)
+  responseBody: Buffer; // 上游原始响应体(已剥流末 proof + 经签名哈希证明的传输 keepalive)
   proof: TeeProofWire;
   // 可选(full 档):你**自己发的请求体**,用来核对请求绑定(⑥)。
   requestBody?: Buffer;
@@ -191,11 +191,14 @@ function verifySignatureCheck(t: TeeProofWire, responseBody: Buffer): TeeCheck {
   }
 }
 
-// production 流式下发:relay 原生透传的上游 SSE 字节之后附一条流末事件
-//   event: tee.proof\ndata: {json}\n\n
+// production 流式下发:relay 原生透传的上游 SSE 字节之后附一条流末 SSE 注释
+//   : tee-proof {json}\n\n
+// 注释行按 SSE 规范会被客户端解析器丢弃,不会被当成上游事件去校验。
+// 旧格式 `event: tee.proof\ndata: {json}\n\n` 仍然识别,已保存的旧响应照常可验。
 // 验证方先剥末尾 proof,再以签名哈希为闸剥记录边界 keepalive,还原飞地签名的上游原文。
-// 从末尾定位(proof 永远是最后一条事件),避免上游内容里偶现同名字串。
-export const TEE_PROOF_EVENT = 'tee.proof';
+// 从末尾定位(proof 永远是最后一条记录),避免上游内容里偶现同名字串。
+export const TEE_PROOF_COMMENT = 'tee-proof';
+export const TEE_PROOF_EVENT = 'tee.proof'; // 旧格式事件名
 // API relay transport-only comment written before the first upstream byte or
 // between complete SSE records when a slow native stream must survive proxy idle.
 // It is not part of the upstream response signed by the enclave.
@@ -203,7 +206,7 @@ export const WOKEY_SSE_TRANSPORT_KEEPALIVE_V1 = ': wokey-transport-keepalive-v1\
 
 export interface ParsedTeeProofStream {
   body: Buffer; // 上游原文(飞地签名的字节)
-  proof?: TeeProofWire; // 末尾 tee.proof 事件(无则 undefined)
+  proof?: TeeProofWire; // 末尾 tee-proof 注释或旧 tee.proof 事件(无则 undefined)
   ignoredTransportKeepaliveBytes?: number;
   ignoredTransportKeepaliveCount?: number;
   ignoredLeadingBlankBytes?: number; // 粘贴 body+proof 尾段时用户手动多加的开头空行,经 proof hash 证明后忽略
@@ -257,19 +260,12 @@ type MultipartPart = {
 
 export function parseTeeProofEvent(stream: string | Buffer | Uint8Array): ParsedTeeProofStream {
   const bytes = teeCaptureBytes(stream);
-  const lfMarker = Buffer.from(`event: ${TEE_PROOF_EVENT}\n`, 'utf8');
-  const crlfMarker = Buffer.from(`event: ${TEE_PROOF_EVENT}\r\n`, 'utf8');
-  const lfIdx = bytes.lastIndexOf(lfMarker);
-  const crlfIdx = bytes.lastIndexOf(crlfMarker);
-  const idx = Math.max(lfIdx, crlfIdx);
-  if (idx < 0) return { body: bytes };
-  const eventBlock = bytes.subarray(idx).toString('utf8');
-  const match = eventBlock.match(/^event: tee\.proof\r?\ndata: ([^\r\n]+)\r?\n\r?\n[\t\n\r ]*$/);
-  if (!match) return { body: bytes };
+  const located = locateTrailingTeeProof(bytes);
+  if (!located) return { body: bytes };
   try {
-    const proof = JSON.parse(match[1]) as TeeProofWire;
+    const proof = JSON.parse(located.json) as TeeProofWire;
     const normalized = removeTransportKeepalivesIfSignedHashMatches(
-      Buffer.from(bytes.subarray(0, idx)),
+      Buffer.from(bytes.subarray(0, located.offset)),
       proof,
     );
     return {
@@ -281,6 +277,31 @@ export function parseTeeProofEvent(stream: string | Buffer | Uint8Array): Parsed
   } catch {
     return { body: bytes };
   }
+}
+
+// 取流末最后一条 proof 记录:注释格式 `: tee-proof {json}` 或旧事件格式 `event: tee.proof`。
+// 两者都必须从行首开始、且之后只剩空白。
+function locateTrailingTeeProof(bytes: Buffer): { offset: number; json: string } | undefined {
+  const candidates = [
+    lastLineStart(bytes, `: ${TEE_PROOF_COMMENT} `),
+    lastLineStart(bytes, `event: ${TEE_PROOF_EVENT}\n`),
+    lastLineStart(bytes, `event: ${TEE_PROOF_EVENT}\r\n`),
+  ];
+  const offset = Math.max(...candidates);
+  if (offset < 0) return undefined;
+  const block = bytes.subarray(offset).toString('utf8');
+  // 注释格式容忍结尾缺空行(终端复制常丢尾换行);JSON 不含裸换行,其后只能是空白。
+  const match = block.match(/^: tee-proof ([^\r\n]+)[\t\n\r ]*$/)
+    ?? block.match(/^event: tee\.proof\r?\ndata: ([^\r\n]+)\r?\n\r?\n[\t\n\r ]*$/);
+  return match ? { offset, json: match[1] } : undefined;
+}
+
+function lastLineStart(bytes: Buffer, marker: string): number {
+  const needle = Buffer.from(marker, 'utf8');
+  for (let idx = bytes.lastIndexOf(needle); idx >= 0; idx = idx === 0 ? -1 : bytes.lastIndexOf(needle, idx - 1)) {
+    if (idx === 0 || bytes[idx - 1] === 0x0a || bytes[idx - 1] === 0x0d) return idx;
+  }
+  return -1;
 }
 
 export function parseTeeProofCapture(stream: string | Buffer | Uint8Array, contentType?: string): ParsedTeeProofStream {

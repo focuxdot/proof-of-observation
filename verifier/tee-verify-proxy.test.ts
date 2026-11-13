@@ -8,7 +8,7 @@ import http from 'node:http';
 import { generateKeyPairSync, randomBytes, sign as edSign } from 'node:crypto';
 import { createVerifyingProxy } from './tee-verify-proxy.ts';
 import {
-  TEE_PROOF_EVENT,
+  TEE_PROOF_COMMENT,
   WOKEY_SSE_TRANSPORT_KEEPALIVE_V1,
   type AttestationVerifier,
 } from './tee-verify-core.ts';
@@ -72,7 +72,7 @@ function signProof(args: { nonce: string; body: Buffer; privateKey: any; pubB64:
     attestation: 'AA==', // 桩忽略内容
     pcr0: PCR0,
   };
-  return `event: ${TEE_PROOF_EVENT}\ndata: ${JSON.stringify(wire)}\n\n`;
+  return `: ${TEE_PROOF_COMMENT} ${JSON.stringify(wire)}\n\n`;
 }
 
 // att 桩:声称背书 publicKey、对 nonceGetter() 这个 nonce、跑 PCR0 镜像。nonce 在请求中途才确定 → 用 getter。
@@ -124,7 +124,7 @@ describe('createVerifyingProxy (fail-open)', () => {
     const res = await postThrough(proxyPort, '/v1/messages', '{"x":1}');
     expect(relayNonce.length).toBeGreaterThan(0); // relay 端确实生成了 nonce
     expect(res.body).toBe(upstreamBody.toString('utf8')); // 逐字节还原上游原文
-    expect(res.body).not.toContain('tee.proof'); // 带外 proof 已剥,客户端看不到
+    expect(res.body).not.toContain('tee-proof'); // 带外 proof 已剥,客户端看不到
     expect(verdicts).toHaveLength(1);
     expect(verdicts[0].v.ok, JSON.stringify(verdicts[0].v.checks)).toBe(true);
     expect(verdicts[0].ctx.nonce).toBe(relayNonce);
@@ -209,7 +209,7 @@ describe('createVerifyingProxy (fail-open)', () => {
 
     const res = await postThrough(proxyPort, '/v1/messages', '{"x":1}');
     expect(res.body).toBe(upstreamBody.toString('utf8')); // 整段逐字节还原,proof 已剥
-    expect(res.body).not.toContain('tee.proof');
+    expect(res.body).not.toContain('tee-proof');
     expect(verdicts[0].ok, JSON.stringify(verdicts[0].checks)).toBe(true);
   });
 
@@ -243,7 +243,7 @@ describe('createVerifyingProxy (fail-open)', () => {
 
     const res = await postThrough(proxyPort, '/v1/messages', '{"x":1}');
     expect(res.body).toBe(Buffer.concat([transportKeepalive, upstreamBody]).toString('utf8'));
-    expect(res.body).not.toContain('tee.proof');
+    expect(res.body).not.toContain('tee-proof');
     expect(verdicts[0].ok, JSON.stringify(verdicts[0].checks)).toBe(true);
   });
 
@@ -362,7 +362,7 @@ describe('createVerifyingProxy (--enforce / fail-closed)', () => {
     const res = await postThrough(proxyPort, '/v1/messages', '{"x":1}');
     expect(res.status).toBe(200);
     expect(res.body).toBe(upstreamBody.toString('utf8'));
-    expect(res.body).not.toContain('tee.proof');
+    expect(res.body).not.toContain('tee-proof');
   });
 
   it('passes non-attested responses through under enforce (does not block what it cannot attest)', async () => {

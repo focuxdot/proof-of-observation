@@ -12,7 +12,7 @@
          |   请求              |                   （由 PCR0 度量）
          | -------------------> | ---------------->  (1) 在 enclave 内终结上游 TLS、验证证书
          |                      |                    (2) 流式转发响应并计算哈希（不缓冲全文）
-         |  响应 + tee.proof   |                    (3) 签名 tee-exchange-v2 声明（Ed25519）
+         |  响应 + tee-proof   |                    (3) 签名 tee-exchange-v2 声明（Ed25519）
          | <------------------- | <---------------   (4) attestation：把 {签名公钥, PCR0} 绑定到 AWS 根
          v                                             签名私钥永不离开 enclave
    在本地验证，只信 AWS 根：
@@ -88,7 +88,7 @@ Grok 1.0.24 配置）与 revision `03fe2a3e` 逐字节相同。上一生产值 `
 
 ## 验证一条响应
 
-流式响应末尾会带一条 `event: tee.proof`;非流式 proof mode 可保存完整
+流式响应末尾会带一条 SSE 注释 `: tee-proof {json}`(SSE 客户端会忽略注释行;2026-11 之前的响应是 `event: tee.proof`,验证器同样支持);非流式 proof mode 可保存完整
 `multipart/mixed` 响应(第一段是 raw response bytes,第二段是 proof)。如果终端保存到的是
 raw response body 后面直接接 proof part 和 closing boundary,也可以直接验证。慢速 SSE
 响应在首个上游事件前或完整 SSE 记录之间可能包含传输层

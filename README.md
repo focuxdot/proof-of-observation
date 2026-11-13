@@ -13,7 +13,7 @@ turns *"trust me, this response is real"* into something a client can **check fo
          |   request             |                   (measured by PCR0)
          | --------------------> | ---------------->  (1) terminate upstream TLS, verify cert
          |                       |                    (2) stream response + hash (no buffering)
-         |  response + tee.proof |                    (3) sign tee-exchange-v2 statement (Ed25519)
+         |  response + tee-proof |                    (3) sign tee-exchange-v2 statement (Ed25519)
          | <-------------------- | <---------------   (4) attest: bind {signing key, PCR0} -> AWS root
          v                                                signing key never leaves the enclave
    verify locally, trusting only AWS's root:
@@ -99,7 +99,7 @@ and the code is one conforming implementation of it.
 
 ## Verify a response
 
-A streamed response carries a trailing `event: tee.proof`; non-streaming proof mode can be
+A streamed response ends with an SSE comment line `: tee-proof {json}` (SSE clients ignore comments; responses before 2026-11 used `event: tee.proof`, which the verifier still accepts); non-streaming proof mode can be
 captured as a `multipart/mixed` body whose first part is the raw response bytes and second
 part is the proof. Terminal captures that contain the raw response body followed by the
 proof part and closing boundary are accepted too. Slow SSE captures may contain

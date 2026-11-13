@@ -11,6 +11,7 @@ import {
   parseTeeProofCapture,
   parseTeeProofEvent,
   parseTeeProofMultipartResponse,
+  TEE_PROOF_COMMENT,
   TEE_PROOF_EVENT,
   WOKEY_SSE_TRANSPORT_KEEPALIVE_V1,
   type TeeProofWire,
@@ -279,6 +280,39 @@ describe('parseTeeProofEvent', () => {
     const suffix = Buffer.from(`event: ${TEE_PROOF_EVENT}\ndata: ${JSON.stringify(proof)}\n\n`, 'utf8');
     const trailing = Buffer.from('event: response.output_text.delta\ndata: {"delta":"unsigned"}\n\n', 'utf8');
     const whole = Buffer.concat([upstream, suffix, trailing]);
+
+    const parsed = parseTeeProofEvent(whole);
+
+    expect(parsed.proof).toBeUndefined();
+    expect(parsed.body).toEqual(whole);
+  });
+
+  it('splits the trailing tee-proof comment and removes proof-gated keepalives', () => {
+    const upstream = Buffer.from('event: message_start\ndata: {}\n\nevent: message_stop\ndata: {}\n\n', 'utf8');
+    const { proof, pubB64 } = makeSigned({ responseBody: upstream });
+    const keepalive = Buffer.from(WOKEY_SSE_TRANSPORT_KEEPALIVE_V1, 'utf8');
+    const suffix = Buffer.from(`: ${TEE_PROOF_COMMENT} ${JSON.stringify(proof)}\n\n`, 'utf8');
+
+    const parsed = parseTeeProofEvent(Buffer.concat([keepalive, upstream, suffix]));
+
+    expect(parsed.body).toEqual(upstream);
+    expect(parsed.ignoredTransportKeepaliveCount).toBe(1);
+    expect(verifyTeeExchange(
+      { expectedPcr0: PCR0, responseBody: parsed.body, proof: parsed.proof! },
+      { verifyAttestationDoc: stubAtt({ publicKey: pubB64 }) },
+    ).ok).toBe(true);
+    // 终端复制丢了结尾换行也照样识别。
+    expect(parseTeeProofEvent(Buffer.concat([upstream, suffix.subarray(0, suffix.length - 2)])).proof?.public_key).toBe(pubB64);
+  });
+
+  it('does not accept a tee-proof comment with unsigned trailing bytes', () => {
+    const upstream = Buffer.from('event: message_stop\ndata: {}\n\n', 'utf8');
+    const { proof } = makeSigned({ responseBody: upstream });
+    const whole = Buffer.concat([
+      upstream,
+      Buffer.from(`: ${TEE_PROOF_COMMENT} ${JSON.stringify(proof)}\n\n`, 'utf8'),
+      Buffer.from('event: message_stop\ndata: {"unsigned":true}\n\n', 'utf8'),
+    ]);
 
     const parsed = parseTeeProofEvent(whole);
 

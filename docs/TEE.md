@@ -42,7 +42,7 @@ Ed25519 签名,并用 NSM attestation 把签名公钥 + PCR0 绑定到 AWS Nitro
 
 ## 3. 客户端怎么验
 
-流式响应末尾自带一条 `event: tee.proof`;非流式 proof mode 可保存 `multipart/mixed`
+流式响应末尾自带一条 SSE 注释 `: tee-proof {json}`(注释行会被 SSE 客户端忽略,不影响正常解析;2026-11 之前的响应用的是 `event: tee.proof`,验证器两种都认);非流式 proof mode 可保存 `multipart/mixed`
 响应(第一段 raw response bytes,第二段 proof)。如果终端保存到的是 raw response body 后面直接接
 proof part 和 closing boundary,也可以使用。慢速 SSE 响应可能在首个上游事件前或完整 SSE
 记录之间带有 `: wokey-transport-keepalive-v1` 传输注释；验证器仅在完整剥离后的字节哈希

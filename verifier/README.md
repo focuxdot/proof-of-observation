@@ -27,7 +27,7 @@ npx tsx tee-verify-stream.ts captured-response --pcr0 <规范 PCR0>
 ```
 支持两种 capture:
 
-- 流式 SSE:保存完整上游 SSE 字节,末尾包含 `event: tee.proof`。
+- 流式 SSE:保存完整上游 SSE 字节,末尾包含 `: tee-proof {json}` 注释行(2026-11 之前的响应为 `event: tee.proof`,同样支持)。
 - 非流式 proof mode:保存完整 `multipart/mixed` body,第一段是 raw response bytes,第二段是 proof；也支持终端保存的 raw body + proof 尾段。
 
 或浏览器:开 [`../docs/tee-verify.html`](../docs/tee-verify.html) 贴流式 SSE 或非流式 proof 响应；终端保存的 body+proof 尾段也兼容。规范 PCR0 见

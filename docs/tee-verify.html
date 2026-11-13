@@ -506,7 +506,7 @@
       <div class="trust-wire dashed">
         <div class="trust-wire-label" id="tmRequest">request</div>
         <div class="trust-dash"></div>
-        <div class="trust-wire-proof" id="tmResponseProof">◀ 响应+tee.proof</div>
+        <div class="trust-wire-proof" id="tmResponseProof">◀ 响应+tee-proof</div>
       </div>
       <div class="trust-node relay">
         <div class="trust-icon relay-icon">
@@ -543,7 +543,7 @@
       <input type="file" id="file" accept=".sse,.multipart,text/event-stream,multipart/mixed" hidden />
     </div>
     <label id="pasteLabel">或直接粘贴完整响应(连 curl 命令一起贴也行)</label>
-    <textarea class="pastebox" id="pasteInput" placeholder="流式请求：粘贴从 event: message_start 到末尾 event: tee.proof 的整段 response.sse。&#10;非流式请求：粘贴完整 multipart/mixed response.multipart。&#10;（只粘 tee.proof 那段也能验真实性,但缺响应正文就验不了响应有没有被改）"></textarea>
+    <textarea class="pastebox" id="pasteInput" placeholder="流式请求：粘贴从 event: message_start 到末尾 : tee-proof 注释行的整段 response.sse。&#10;非流式请求：粘贴完整 multipart/mixed response.multipart。&#10;（只粘 tee-proof 那一行也能验真实性,但缺响应正文就验不了响应有没有被改）"></textarea>
     <div class="cta"><button id="play">▶ 开始验证</button></div>
     <div class="chips">
       <span class="chip" id="chip-bundle">响应材料 未载入</span>
@@ -551,7 +551,7 @@
       <span class="hint load-msg" id="loadMsg"></span>
       <button class="proofbtn hidden" id="btn-proof" type="button" style="margin-left:auto">▸ 查看 proof 数据</button>
     </div>
-    <p class="note" id="captureHelp"><b>怎么拿到响应材料?</b> 流式调用保存整段 <code>response.sse</code>(末尾 <code>event: tee.proof</code>);非流式 proof 模式保存完整 <code>response.multipart</code>。</p>
+    <p class="note" id="captureHelp"><b>怎么拿到响应材料?</b> 流式调用保存整段 <code>response.sse</code>(末尾 <code>: tee-proof</code> 注释行);非流式 proof 模式保存完整 <code>response.multipart</code>。</p>
     <div class="example-actions">
       <button class="examplebtn" type="button" data-example="stream">查看请求示例</button>
     </div>
@@ -883,10 +883,32 @@ function trimSseDataPrefix(line,prefix){
 function isAsciiWhitespaceByte(b){
   return b===9||b===10||b===13||b===32;
 }
+// 流末 proof 现在是一条 SSE 注释 `: tee-proof {json}`(客户端解析器会忽略注释);
+// 2026-11 之前是 `event: tee.proof` + `data: {json}`,两种都认,取最靠后的那条。
+const TEE_PROOF_COMMENT_PREFIX=': tee-proof ';
+function findLastLineStart(bytes,needle){
+  for(let i=bytes.length-needle.length;i>=0;i--){
+    if(startsWithBytes(bytes,needle,i)&&(i===0||bytes[i-1]===10||bytes[i-1]===13))return i;
+  }
+  return -1;
+}
+function parseProofCommentBytes(bytes,idx){
+  const nl=bytes.indexOf(10,idx);
+  const end=nl>=0?nl:bytes.length;
+  let line=bytes.subarray(idx+te.encode(TEE_PROOF_COMMENT_PREFIX).length,end);
+  if(line.length&&line[line.length-1]===13)line=line.subarray(0,line.length-1);
+  // proof 必须是最后一条记录;容忍结尾缺空行(终端复制常丢尾换行)。
+  for(let i=end;i<bytes.length;i++)if(!isAsciiWhitespaceByte(bytes[i]))return null;
+  const proof=JSON.parse(td.decode(line));
+  if(!isProofWire(proof))throw new Error(typeof L==='function'?L('tee-proof 不是有效证明材料','tee-proof is not valid proof material'):'tee-proof 不是有效证明材料');
+  return {bodyBytes:bytes.subarray(0,idx),proof};
+}
 function parseProofEventBytes(bytes){
   const markerLf=te.encode('event: tee.proof\n');
   const markerCrLf=te.encode('event: tee.proof\r\n');
   const idx=Math.max(findLastBytes(bytes,markerLf),findLastBytes(bytes,markerCrLf));
+  const commentIdx=findLastLineStart(bytes,te.encode(TEE_PROOF_COMMENT_PREFIX));
+  if(commentIdx>=0&&commentIdx>idx)return parseProofCommentBytes(bytes,commentIdx);
   if(idx<0)return null;
   const before=bytes.subarray(0,idx);
   const eventBlock=bytes.subarray(idx);
@@ -932,7 +954,7 @@ function parseLooseProofData(text){
 // 只用于报错文案,不参与任何验签判定。
 function diagnoseUnrecognizedCapture(text){
   const s=String(text||'');
-  const markers=[...s.matchAll(/^event:[ \t]*tee\.proof[ \t]*\r?$/gm)];
+  const markers=[...s.matchAll(/^(?:event:[ \t]*tee\.proof[ \t]*\r?$|:[ \t]*tee-proof\b)/gm)];
   if(markers.length){
     const events=s.slice(markers[markers.length-1].index).split(/\r?\n[ \t]*\r?\n/);
     if(events.slice(1).some(e=>e.trim()))return 'proofNotLast';
@@ -1560,7 +1582,7 @@ const I18N={
     pageSub:'你从中转站收到的 AI 响应，是不是<b style="color:var(--fg)">真的来自所声明的官方 host、且字节未被篡改</b>？把整段响应贴进来，这个页面在<b style="color:var(--fg)">你本地</b>逐项核对密码学证明——结论只有两种：<b style="color:var(--ok)">可信</b>，或<b style="color:var(--bad)">当场被识破</b>。',
     brandTitle:'AI中转站自验证器',
     trustModelTitle:'信任模型 · 为什么不用信中转站',
-    tmUser:'你', tmLocalVerify:'本地验证', tmRequest:'request', tmResponseProof:'◀ 响应+tee.proof',
+    tmUser:'你', tmLocalVerify:'本地验证', tmRequest:'request', tmResponseProof:'◀ 响应+tee-proof',
     tmRelay:'中转站', tmUntrusted:'不可信', tmAnchor:'信任锚',
     tmEnclave:'TEE（Nitro Enclave）', tmMeasured:'可测量 · 密钥不外泄', tmOfficialApi:'官方 API', tmTls:'TEE 内校验 TLS',
     step1:'存下响应材料(response.sse / response.multipart)', step2:'贴 / 拖进下面的框', step3:'点「验证」,看顶部结论',
@@ -1570,12 +1592,12 @@ const I18N={
     loadTitle:'把你收到的响应放进来',
     dropText:'把 <b>response.sse</b> / <b>response.multipart</b> 文件拖到这里，或点此选择',
     pasteLabel:'或直接粘贴完整响应(连 curl 命令一起贴也行)',
-    pastePlaceholder:'流式请求：粘贴从 event: message_start 到末尾 event: tee.proof 的整段 response.sse。\n非流式请求：粘贴完整 multipart/mixed response.multipart。\n（只粘 tee.proof 那段也能验真实性,但缺响应正文就验不了响应有没有被改）',
+    pastePlaceholder:'流式请求：粘贴从 event: message_start 到末尾 : tee-proof 注释行的整段 response.sse。\n非流式请求：粘贴完整 multipart/mixed response.multipart。\n（只粘 tee-proof 那一行也能验真实性,但缺响应正文就验不了响应有没有被改）',
     play:'▶ 开始验证',
     bundleLoaded:'响应材料 已载入 ✓', proofOnlyLoaded:'仅 proof 已载入', bundleMissing:'响应材料 未载入',
     trustLoaded:'审计 PCR0 已载入 ✓', trustMissing:'审计 PCR0 未载入',
     proofButton:'▸ 查看 proof 数据',
-    captureHelp:'<b>怎么拿到响应材料?</b> 流式调用保存整段 <code>response.sse</code>(末尾 <code>event: tee.proof</code>);非流式 proof 模式保存完整 <code>response.multipart</code>。',
+    captureHelp:'<b>怎么拿到响应材料?</b> 流式调用保存整段 <code>response.sse</code>(末尾 <code>: tee-proof</code> 注释行);非流式 proof 模式保存完整 <code>response.multipart</code>。',
     exampleButton:'查看请求示例',
     dataTitle:'① 先把响应变成哈希 —— 签名盖住的就是这个响应哈希',
     beltTitle:'② 信任链 · 从你信的地基,一层层垒到你这条响应',
@@ -1596,7 +1618,7 @@ const I18N={
     proofAttShown:(n)=>'⟨COSE attestation 文档 · '+n+' base64 字符 · 已解码见下方 attestation_decoded⟩',
     proofNote:'这是验证所依据的全部 proof:<b>proof</b> 里飞地签名覆盖的声明字段,以及把其中的 <code>attestation</code>(AWS 背书的 COSE 文档)解码后的内容(<code>attestation_decoded</code>)。',
     streamTitle:'流式请求 · 保存 response.sse', multipartTitle:'非流式请求 · 保存 response.multipart',
-    streamIntro:'保存完整 SSE 响应；慢请求开头可能有传输 keepalive，末尾会包含 <code>event: tee.proof</code>。',
+    streamIntro:'保存完整 SSE 响应；慢请求开头可能有传输 keepalive，末尾会包含 <code>: tee-proof</code> 注释行（旧响应是 <code>event: tee.proof</code>，同样支持）。',
     multipartIntro:'开启 multipart proof 模式，保存完整 <code>multipart/mixed</code> 响应。',
     saveIntact:'用 <code>-o</code> 让 curl 直接写文件。Windows 上请用 <code>curl.exe</code>，不要用 PowerShell 的 <code>&gt;</code> 重定向或记事本另存：它们会改换行或编码。',
     exampleTitle:'请求示例', streamTab:'流式 response.sse', multipartTab:'非流式 response.multipart',
@@ -1625,15 +1647,15 @@ const I18N={
     multipartInvalid:'⚠️ 已识别 multipart 响应，但 proof 段缺失或无效',
     multipartLoaded:(ignored,got)=>'已识别 multipart 响应'+ignored+(got?'，并从 proof 读取审计 PCR0':'，但未找到审计 PCR0'),
     ignoredLeading:(n)=>'，已忽略粘贴开头 '+n+' 字节空行',
-    proofOnlyLoad:(got)=>'已识别 tee.proof data'+(got?'，并从 proof 读取审计 PCR0':'，但未找到审计 PCR0')+'；缺少前面的 SSE 响应正文，不能完成验签',
+    proofOnlyLoad:(got)=>'已识别 tee-proof 证明'+(got?'，并从 proof 读取审计 PCR0':'，但未找到审计 PCR0')+'；缺少前面的 SSE 响应正文，不能完成验签',
     sseLoaded:(got,count,crlf)=>'已识别完整 SSE 响应'+(count?'，已按签名哈希忽略 '+count+' 条传输 keepalive':'')+(crlf?'，文件里 '+crlf+' 处换行被保存工具改成了 CRLF，已按签名哈希还原为 LF':'')+(got?'，并从 proof 读取审计 PCR0':'，但未找到审计 PCR0'),
-    proofParseFailed:(msg)=>'⚠️ tee.proof 解析失败：'+msg,
-    proofNotLast:'⚠️ 找到了 event: tee.proof，但它后面还有其他内容（例如复制时带上的 shell 提示符）。tee.proof 必须是响应的最后一段，请删掉它后面的内容再试',
-    proofEventIncomplete:'⚠️ 找到了 event: tee.proof，但事件不完整（缺少 data: 行或格式不对），请重新复制完整的 tee.proof 事件',
-    sseWithoutProof:'⚠️ 这段 SSE 响应已完整结束，但末尾没有 event: tee.proof：这次响应没有附带证明（只有经 TEE 出口原样转发的流式响应才会附带）',
-    sseTruncated:'⚠️ 这段 SSE 响应不完整：没读到响应结尾，也没有 event: tee.proof。请确认复制或保存到了响应的最后',
+    proofParseFailed:(msg)=>'⚠️ tee-proof 解析失败：'+msg,
+    proofNotLast:'⚠️ 找到了 tee-proof，但它后面还有其他内容（例如复制时带上的 shell 提示符）。tee-proof 必须是响应的最后一段，请删掉它后面的内容再试',
+    proofEventIncomplete:'⚠️ 找到了 tee-proof，但内容不完整或格式不对，请重新复制完整的 : tee-proof 那一行（旧响应是 event: tee.proof 加 data: 行）',
+    sseWithoutProof:'⚠️ 这段 SSE 响应已完整结束，但末尾没有 tee-proof：这次响应没有附带证明（只有经 TEE 出口原样转发的流式响应才会附带）',
+    sseTruncated:'⚠️ 这段 SSE 响应不完整：没读到响应结尾，也没有 tee-proof。请确认复制或保存到了响应的最后',
     invalidJson:'⚠️ 内容看起来是 JSON，但无法解析，可能没复制完整',
-    unrecognizedCapture:'⚠️ 没认出这段内容。请粘贴完整的 response.sse（末尾有 event: tee.proof）或 response.multipart',
+    unrecognizedCapture:'⚠️ 没认出这段内容。请粘贴完整的 response.sse（末尾有 : tee-proof 注释行）或 response.multipart',
     bundleRecognized:(got)=>'已识别响应包'+(got?'，并读取审计 PCR0':'，但未找到审计 PCR0'),
     trustRecognized:'已识别信任锚', trustMissingPcr:'⚠️ 信任锚缺少 expectedPcr0 / pcr0',
     plainResponseBody:'⚠️ 这是没有附带证明的普通响应正文。非流式请求要带上请求头 x-wokey-tee-proof-mode: multipart，并保存完整的 response.multipart',
@@ -1657,7 +1679,7 @@ const I18N={
     noInputLoad:'⚠️ 先把响应贴进上面的框、或把文件拖进来,再点「开始验证」',
     noMaterialTitle:'⚠️ 还没有响应材料', noMaterialBody:'先把 response.sse 或 response.multipart 贴进上面的框，再点「开始验证」。',
     cannotVerifyTitle:'❌ 还不能开始验证', cannotFullVerifyTitle:'⚠️ 还不能完整验签', noRecognizedMaterial:'还没有识别到可验证的完整响应材料',
-    proofOnlyVerdict:(host)=>'✅ 证明材料通过 · ⚠️ 缺响应正文 —— 真TEE签发 · 来自 <b>'+escHtml(host)+'</b>。<span class="small">已验证:attestation 链到 AWS 根、PCR0 匹配审计值、公钥被背书、nonce 绑定、Ed25519 声明签名通过。<br>· 但你只贴了 tee.proof data,没有贴前面的 SSE 响应正文;因此只能确认“TEE签过这个 response_body_sha256”,不能重算正文哈希来证明你看到的响应一字未改。<br>· 叶证书已过期时,真实性仍成立,新鲜性只能作为警告。</span>'
+    proofOnlyVerdict:(host)=>'✅ 证明材料通过 · ⚠️ 缺响应正文 —— 真TEE签发 · 来自 <b>'+escHtml(host)+'</b>。<span class="small">已验证:attestation 链到 AWS 根、PCR0 匹配审计值、公钥被背书、nonce 绑定、Ed25519 声明签名通过。<br>· 但你只贴了 tee-proof 证明,没有贴前面的 SSE 响应正文;因此只能确认“TEE签过这个 response_body_sha256”,不能重算正文哈希来证明你看到的响应一字未改。<br>· 叶证书已过期时,真实性仍成立,新鲜性只能作为警告。</span>'
   },
   en:{
     htmlLang:'en',
@@ -1666,7 +1688,7 @@ const I18N={
     pageSub:'Is the AI response you got from the relay <b style="color:var(--fg)">really from the upstream host it claims, with its bytes untampered</b>? Paste the whole response — this page checks the cryptographic proof <b style="color:var(--fg)">locally</b>, with only two outcomes: <b style="color:var(--ok)">trusted</b>, or <b style="color:var(--bad)">caught on the spot</b>.',
     brandTitle:'TEE Response Verifier',
     trustModelTitle:'Trust model · why the relay is not trusted',
-    tmUser:'You', tmLocalVerify:'local verification', tmRequest:'request', tmResponseProof:'◀ response + tee.proof',
+    tmUser:'You', tmLocalVerify:'local verification', tmRequest:'request', tmResponseProof:'◀ response + tee-proof',
     tmRelay:'Relay', tmUntrusted:'not trusted', tmAnchor:'trust anchor',
     tmEnclave:'TEE (Nitro Enclave)', tmMeasured:'measured · key stays sealed', tmOfficialApi:'Official API', tmTls:'TLS checked inside TEE',
     step1:'Save the response material (response.sse / response.multipart)', step2:'Paste or drop it below', step3:'Click Verify and read the result',
@@ -1676,12 +1698,12 @@ const I18N={
     loadTitle:'Drop in the response you received',
     dropText:'Drop <b>response.sse</b> / <b>response.multipart</b> here, or click to choose',
     pasteLabel:'Or paste the complete response, curl command included if needed',
-    pastePlaceholder:'Streaming request: paste the full response.sse from event: message_start through the final event: tee.proof.\nNon-streaming request: paste the complete multipart/mixed response.multipart.\n(Pasting only tee.proof can verify the proof, but without the response body the page cannot prove the visible response bytes were unchanged.)',
+    pastePlaceholder:'Streaming request: paste the full response.sse from event: message_start through the final : tee-proof comment line.\nNon-streaming request: paste the complete multipart/mixed response.multipart.\n(Pasting only the tee-proof line can verify the proof, but without the response body the page cannot prove the visible response bytes were unchanged.)',
     play:'▶ Start verification',
     bundleLoaded:'Response material loaded ✓', proofOnlyLoaded:'Proof only loaded', bundleMissing:'Response material not loaded',
     trustLoaded:'Audit PCR0 loaded ✓', trustMissing:'Audit PCR0 not loaded',
     proofButton:'▸ View proof data',
-    captureHelp:'<b>How do I get response material?</b> For streaming calls, save the full <code>response.sse</code> ending with <code>event: tee.proof</code>. For non-streaming proof mode, save the complete <code>response.multipart</code>.',
+    captureHelp:'<b>How do I get response material?</b> For streaming calls, save the full <code>response.sse</code> ending with the <code>: tee-proof</code> comment line. For non-streaming proof mode, save the complete <code>response.multipart</code>.',
     exampleButton:'View request examples',
     dataTitle:'① Hash the response first: this is the response hash covered by the signature',
     beltTitle:'② Trust chain: from your trust anchors up to this response',
@@ -1702,7 +1724,7 @@ const I18N={
     proofAttShown:(n)=>'⟨COSE attestation document · '+n+' base64 characters · decoded below as attestation_decoded⟩',
     proofNote:'This is the complete proof used for verification: <b>proof</b> contains the enclave-signed statement fields, and <code>attestation_decoded</code> is the decoded AWS-backed COSE attestation document.',
     streamTitle:'Streaming request · save response.sse', multipartTitle:'Non-streaming request · save response.multipart',
-    streamIntro:'Save the complete SSE response; slow requests may start with transport keepalives, and the final event contains <code>event: tee.proof</code>.',
+    streamIntro:'Save the complete SSE response; slow requests may start with transport keepalives, and it ends with a <code>: tee-proof</code> comment line (older responses use <code>event: tee.proof</code>, still supported).',
     multipartIntro:'Enable multipart proof mode and save the full <code>multipart/mixed</code> response.',
     saveIntact:'Use <code>-o</code> so curl writes the file itself. On Windows, use <code>curl.exe</code> and avoid PowerShell <code>&gt;</code> redirection or re-saving in Notepad: they change line endings or encoding.',
     exampleTitle:'Request examples', streamTab:'Streaming response.sse', multipartTab:'Non-streaming response.multipart',
@@ -1731,15 +1753,15 @@ const I18N={
     multipartInvalid:'⚠️ Recognized a multipart response, but the proof part is missing or invalid',
     multipartLoaded:(ignored,got)=>'Recognized multipart response'+ignored+(got?', and loaded audit PCR0 from proof':', but audit PCR0 was not found'),
     ignoredLeading:(n)=>', ignored '+n+' leading blank byte(s) from the pasted text',
-    proofOnlyLoad:(got)=>'Recognized tee.proof data'+(got?', and loaded audit PCR0 from proof':', but audit PCR0 was not found')+'; missing the preceding SSE response body, so full signature verification cannot complete',
+    proofOnlyLoad:(got)=>'Recognized tee-proof'+(got?', and loaded audit PCR0 from proof':', but audit PCR0 was not found')+'; missing the preceding SSE response body, so full signature verification cannot complete',
     sseLoaded:(got,count,crlf)=>'Recognized complete SSE response'+(count?', ignored '+count+' transport keepalive record(s) as proven by the signed hash':'')+(crlf?', restored '+crlf+' CRLF line ending(s) added by the saving tool back to LF as proven by the signed hash':'')+(got?', and loaded audit PCR0 from proof':', but audit PCR0 was not found'),
-    proofParseFailed:(msg)=>'⚠️ tee.proof parse failed: '+msg,
-    proofNotLast:'⚠️ Found event: tee.proof, but more content follows it (for example a shell prompt copied along). tee.proof must be the last part of the response; remove everything after it and try again',
-    proofEventIncomplete:'⚠️ Found event: tee.proof, but the event is incomplete (missing its data: line or malformed). Copy the whole tee.proof event again',
-    sseWithoutProof:'⚠️ This SSE response ended normally but has no event: tee.proof at the end: the response carries no proof (only streams relayed byte-for-byte through the TEE exit include one)',
-    sseTruncated:'⚠️ This SSE response is incomplete: it has no end of response and no event: tee.proof. Make sure you copied or saved it to the very end',
+    proofParseFailed:(msg)=>'⚠️ tee-proof parse failed: '+msg,
+    proofNotLast:'⚠️ Found tee-proof, but more content follows it (for example a shell prompt copied along). tee-proof must be the last part of the response; remove everything after it and try again',
+    proofEventIncomplete:'⚠️ Found tee-proof, but it is incomplete or malformed. Copy the whole : tee-proof line again (older responses use event: tee.proof with a data: line)',
+    sseWithoutProof:'⚠️ This SSE response ended normally but has no tee-proof at the end: the response carries no proof (only streams relayed byte-for-byte through the TEE exit include one)',
+    sseTruncated:'⚠️ This SSE response is incomplete: it has no end of response and no tee-proof. Make sure you copied or saved it to the very end',
     invalidJson:'⚠️ This looks like JSON but cannot be parsed; it may have been copied incompletely',
-    unrecognizedCapture:'⚠️ Could not recognize this content. Paste the complete response.sse (ending with event: tee.proof) or response.multipart',
+    unrecognizedCapture:'⚠️ Could not recognize this content. Paste the complete response.sse (ending with a : tee-proof comment line) or response.multipart',
     bundleRecognized:(got)=>'Recognized response bundle'+(got?', and loaded audit PCR0':', but audit PCR0 was not found'),
     trustRecognized:'Recognized trust anchor', trustMissingPcr:'⚠️ Trust anchor is missing expectedPcr0 / pcr0',
     plainResponseBody:'⚠️ This is a plain response body without a proof. For non-streaming requests, send the header x-wokey-tee-proof-mode: multipart and save the full response.multipart',
@@ -1763,7 +1785,7 @@ const I18N={
     noInputLoad:'⚠️ Paste the response above or drop a file before clicking Start verification',
     noMaterialTitle:'⚠️ No response material yet', noMaterialBody:'Paste response.sse or response.multipart above, then click Start verification.',
     cannotVerifyTitle:'❌ Cannot start verification yet', cannotFullVerifyTitle:'⚠️ Cannot fully verify yet', noRecognizedMaterial:'No complete verifiable response material has been recognized',
-    proofOnlyVerdict:(host)=>'✅ Proof material passed · ⚠️ Missing response body — signed by a real TEE from <b>'+escHtml(host)+'</b>.<span class="small">Verified: attestation chains to the AWS root, PCR0 matches the audited value, the public key is attested, nonce is bound, and the Ed25519 statement signature passed.<br>· But you only pasted tee.proof data without the preceding SSE response body, so this page can only confirm that the TEE signed this response_body_sha256. It cannot recompute the body hash to prove the bytes you saw were unchanged.<br>· If the leaf certificate is expired, authenticity still holds, but freshness is only a warning.</span>'
+    proofOnlyVerdict:(host)=>'✅ Proof material passed · ⚠️ Missing response body — signed by a real TEE from <b>'+escHtml(host)+'</b>.<span class="small">Verified: attestation chains to the AWS root, PCR0 matches the audited value, the public key is attested, nonce is bound, and the Ed25519 statement signature passed.<br>· But you only pasted the tee-proof line without the preceding SSE response body, so this page can only confirm that the TEE signed this response_body_sha256. It cannot recompute the body hash to prove the bytes you saw were unchanged.<br>· If the leaf certificate is expired, authenticity still holds, but freshness is only a warning.</span>'
   }
 };
 let currentLang=/^zh/i.test(navigator.language||'')?'zh':'en';

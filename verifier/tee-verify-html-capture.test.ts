@@ -465,6 +465,18 @@ describe('docs/tee-verify.html capture parser preserves signed response bytes', 
     expect(Buffer.from(parsed!.bodyBytes).toString('utf8')).toBe(body);
   });
 
+  it('accepts the trailing : tee-proof comment, with or without the final newline', () => {
+    const body = 'event: message_start\ndata: {"type":"message_start"}\n\n';
+    const line = `: tee-proof ${JSON.stringify(proof)}`;
+    for (const stream of [`${body}${line}\n\n`, `${body}${line}`]) {
+      const parsed = parser.parseProofEventText(stream);
+      expect(parsed?.proof).toMatchObject(proof);
+      expect(Buffer.from(parsed!.bodyBytes).toString('utf8')).toBe(body);
+    }
+    expect(parser.parseProofEventText(`${body}${line}\n\nuser@host ~ %`)).toBeNull();
+    expect(parser.diagnoseUnrecognizedCapture(`${body}${line}\n\nuser@host ~ %`)).toBe('proofNotLast');
+  });
+
   it('explains why an unrecognized capture was rejected', () => {
     const body = 'event: message_start\ndata: {"type":"message_start"}\n\n';
     const proofEvent = `event: tee.proof\ndata: ${JSON.stringify(proof)}\n\n`;
