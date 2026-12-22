@@ -19,7 +19,7 @@ TEE 自证的承重墙之一:用户验 attestation 时比对的 `expectedPcr0`,�
 > 192-worker池、1860秒受度量 I/O 兜底、Grok 1.0.24 混合密钥交换与签名配置）及更早的
 > `b1ec0580…f880` 作为历史值保留。
 
-> 飞地源逐字节敏感:改 `enclave/{Cargo.toml,Cargo.lock,Dockerfile,src/**}` 任一字节(**包括注释**)
+> 飞地源逐字节敏感:改 `enclave/{Cargo.toml,Cargo.lock,Dockerfile,src/**,vendor/**}` 任一字节(**包括注释**)
 > 都会改 PCR0 → 须重走本流程产出新规范值。
 
 2026-11-05 已核验运行中的生产飞地使用上述规范 PCR0。
@@ -28,9 +28,9 @@ TEE 自证的承重墙之一:用户验 attestation 时比对的 `expectedPcr0`,�
 
 | 输入 | 钉法 |
 |---|---|
-| 源码 | git:`enclave/{Cargo.toml,Cargo.lock,Dockerfile,src/{main.rs,lib.rs,tls_profile.rs,h2_client.rs,egress_boring.rs,egress_openssl.rs,egress_rustls_aws_lc.rs,ca-bundle.pem}}`。`src/bin/profile-encode.rs` 是独立 bin、不进 EIF → **不影响 PCR0** |
+| 源码 | git:`enclave/{Cargo.toml,Cargo.lock,Dockerfile,src/{main.rs,lib.rs,tls_profile.rs,h2_client.rs,egress_boring.rs,egress_openssl.rs,egress_rustls_aws_lc.rs,ca-bundle.pem},vendor/btls-sys/**}`。`src/bin/profile-encode.rs` 是独立 bin、不进 EIF → **不影响 PCR0** |
 | builder / runtime 基础镜像 | sha256 digest(见 `Dockerfile`,非 tag) |
-| Rust 依赖 | `Cargo.lock` + `cargo build --locked` |
+| Rust 依赖 | `Cargo.lock` + `cargo build --locked`（`btls-sys` 经 `[patch.crates-io]` 指向 `vendor/btls-sys`，见 `vendor/btls-sys/WOKEY-PATCH.md`） |
 | CA 根 | `src/ca-bundle.pem`(公共根;飞地 runtime 无系统根,自带,校验上游用) |
 | 构建工具链 | 版本对齐(Docker / Nitro CLI / `aarch64`;具体版本见 `Dockerfile` 头注释) |
 

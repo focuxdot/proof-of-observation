@@ -2,7 +2,8 @@
 #
 # 钉死的输入（改任一项，PCR0 都会变）：
 #   · 基础镜像按 sha256 digest 钉死（不是 tag，tag 会漂）
-#   · 依赖按 Cargo.lock 钉死，cargo build --locked 拒绝任何偏离
+#   · 依赖按 Cargo.lock 钉死，cargo build --locked 拒绝任何偏离；btls-sys 按 vendor/btls-sys 源码钉死
+#     （crates.io 0.5.6 + 一个 ML-DSA 签名算法补丁，见 vendor/btls-sys/WOKEY-PATCH.md）
 #   · 编译路径/时间戳归一（remap-path-prefix + SOURCE_DATE_EPOCH + 关增量 + CFLAGS file-prefix-map）
 #   · boring 出口栈的 cmake + clang/libclang 工具链（见下方 RUN；⚠️ 版本未钉死=硬化待办）
 # 配合同版本工具链（复现现行 PCR0 用 Docker 29.1.3 + Nitro CLI 1.4.5 / aarch64；
@@ -21,6 +22,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends cmake clang lib
 ENV CFLAGS="-O2 -g0 -ffile-prefix-map=/src=/src -ffile-prefix-map=/usr/local/cargo=/cargo" \
     CXXFLAGS="-O2 -g0 -ffile-prefix-map=/src=/src -ffile-prefix-map=/usr/local/cargo=/cargo"
 COPY Cargo.toml Cargo.lock ./
+COPY vendor ./vendor
 COPY src ./src
 RUN cargo build --release --locked
 

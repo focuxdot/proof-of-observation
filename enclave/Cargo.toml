@@ -24,6 +24,11 @@ indexmap = "=2.12.0"
 btls = { version = "0.5", features = ["prefix-symbols"] } # prefix-symbols → 与 vendored openssl 同二进制共存(避免符号冲突)
 openssl = { version = "0.10", features = ["vendored"] }
 
+# btls-sys with BoringSSL's ML-DSA signature algorithms registered (see vendor/btls-sys/WOKEY-PATCH.md),
+# so a TLS profile can list them in signature_algorithms. Changes PCR0.
+[patch.crates-io]
+btls-sys = { path = "vendor/btls-sys" }
+
 [[bin]]
 name = "attest"
 path = "src/main.rs"

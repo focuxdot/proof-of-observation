@@ -17,6 +17,7 @@ Compiled into `/attest` and measured by PCR0:
 - `Cargo.toml`, `Cargo.lock`, `Dockerfile`
 - `src/{main.rs, lib.rs, tls_profile.rs, h2_client.rs, egress_boring.rs, egress_openssl.rs, egress_rustls_aws_lc.rs}`
 - `src/ca-bundle.pem`
+- `vendor/btls-sys/**` — `btls-sys` 0.5.6 with BoringSSL's ML-DSA signature algorithms registered (see `vendor/btls-sys/WOKEY-PATCH.md`)
 
 **Not** measured (test-only, a separate binary, or not `COPY`-ed into the build image):
 
