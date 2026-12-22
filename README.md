@@ -61,21 +61,24 @@ measured TCB lives in [`enclave/`](enclave); built twice with a pinned toolchain
 **Canonical PCR0 of the current production release:**
 
 ```
-4643d6b63fc240c16cf00eb54d92a92bb6086786fbc5d24f236a94a8bc774b5c88e689d62a794cbd8bdb6e7eba422d2a
+d6c4f4ffc9d51d3c23433afb844b42a4360a78cba8d44b1c6541a4640dbf00515b1623fba6337c86a7b72645ed9138cc
 ```
 
 This production value corresponds to measured-source revision
-`da29634a63e14b18bc1a7a78855c8d71cf0a0c32`. On 2026-11-05 it was built twice
+`4c90cbd25d0c851b528461b63e59fe74a094254d`. On 2026-12-22 it was built twice
 from empty caches on an aarch64 host with Docker 29.1.3 and nitro-cli 1.4.5;
-both builds produced the value above. This revision raises the single-frame
-request-body limit (`MAX_REQ_FRAME`) from 64 MiB to 100 MiB; the rest of the
-measured source, including the 192-worker pool, the 1860-second measured I/O
-guards and the Grok 1.0.24 profile, is byte-identical to revision `03fe2a3e`.
-The previous production PCR0 `437cbab8…1dec2` (revision `03fe2a3e`) and the
-earlier `b1ec0580…f880` remain historical. Full procedure:
+both builds produced the value above. This revision registers the TLS 1.3
+ML-DSA signature algorithms (`mldsa44` / `mldsa65` / `mldsa87`, `0x0904`–`0x0906`)
+in vendored `btls-sys` 0.5.6's BoringSSL so TLS profiles can list them in
+`signature_algorithms`; the rest of the measured source,
+including the 100 MiB single-frame request-body limit, the 192-worker pool, the
+1860-second measured I/O guards and the Grok 1.0.24 profile, is unchanged from
+revision `da29634a`. The previous production PCR0s `4643d6b6…22d2a` (revision
+`da29634a`), `437cbab8…1dec2` (revision `03fe2a3e`) and `b1ec0580…f880` remain
+historical. Full procedure:
 [`docs/tee-reproducible-build.md`](docs/tee-reproducible-build.md).
 
-**Production status checked on 2026-11-05:** the running enclave measures the canonical value above.
+**Production status checked on 2026-12-22:** the running enclave measures the canonical value above.
 
 ## Specification
 

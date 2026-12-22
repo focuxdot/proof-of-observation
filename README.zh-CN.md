@@ -55,18 +55,21 @@ enclave 的完整受度量 TCB 位于 [`enclave/`](enclave)；在固定工具链
 **当前生产发布版的规范 PCR0：**
 
 ```
-4643d6b63fc240c16cf00eb54d92a92bb6086786fbc5d24f236a94a8bc774b5c88e689d62a794cbd8bdb6e7eba422d2a
+d6c4f4ffc9d51d3c23433afb844b42a4360a78cba8d44b1c6541a4640dbf00515b1623fba6337c86a7b72645ed9138cc
 ```
 
 该生产值对应受度量源码 revision
-`da29634a63e14b18bc1a7a78855c8d71cf0a0c32`。2026-11-05 在 aarch64 构建机以
-Docker 29.1.3 + nitro-cli 1.4.5 清空缓存双构，两次均得到上面的值。本版把单帧请求体上限
-（`MAX_REQ_FRAME`）从64MiB提到100MiB；其余受度量源（含192-worker池、1860秒受度量 I/O 兜底、
-Grok 1.0.24 配置）与 revision `03fe2a3e` 逐字节相同。上一生产值 `437cbab8…1dec2`
-（revision `03fe2a3e`）及更早的 `b1ec0580…f880` 作为历史值保留。完整流程见
+`4c90cbd25d0c851b528461b63e59fe74a094254d`。2026-12-22 在 aarch64 构建机以
+Docker 29.1.3 + nitro-cli 1.4.5 清空缓存双构，两次均得到上面的值。本版在 vendored
+`btls-sys` 0.5.6 的 BoringSSL 中登记 TLS 1.3 ML-DSA 签名算法（`mldsa44` / `mldsa65` /
+`mldsa87`，`0x0904`–`0x0906`），使 TLS 配置可以
+在 `signature_algorithms` 中列出它们；其余受度量源（含 100MiB 单帧请求体上限、192-worker 池、
+1860 秒受度量 I/O 兜底、Grok 1.0.24 配置）与 revision `da29634a` 一致。此前生产值
+`4643d6b6…22d2a`（revision `da29634a`）、`437cbab8…1dec2`（revision `03fe2a3e`）及
+`b1ec0580…f880` 作为历史值保留。完整流程见
 [`docs/tee-reproducible-build.md`](docs/tee-reproducible-build.md)。
 
-**2026-11-05 核验的生产状态：**运行中的飞地使用上面的规范值。
+**2026-12-22 核验的生产状态：**运行中的飞地使用上面的规范值。
 
 ## 协议规范
 
