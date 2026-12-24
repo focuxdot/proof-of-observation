@@ -48,7 +48,7 @@ const CONTROL_IO_TIMEOUT: Duration = Duration::from_secs(1860);
 const UPSTREAM_IO_TIMEOUT: Duration = Duration::from_secs(1860);
 const ADMIN_TIMEOUT: Duration = Duration::from_secs(2);
 
-const N_WORKERS: usize = 192;
+const N_WORKERS: usize = 384;
 const QUEUE_CAP: usize = 256;
 const METRICS_PORT: u32 = 5006;
 
