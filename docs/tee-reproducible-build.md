@@ -8,22 +8,23 @@ TEE 自证的承重墙之一:用户验 attestation 时比对的 `expectedPcr0`,�
 ## 规范 PCR0
 
 ```
-d6c4f4ffc9d51d3c23433afb844b42a4360a78cba8d44b1c6541a4640dbf00515b1623fba6337c86a7b72645ed9138cc
+0d41dc0316228fbea586b6c7287d218fefa84ae4586a02e1188ac519581ee5ee89566dadbe8e16d2f88fc7eb9ea41d77
 ```
 
 > 这是当前生产值，对应受度量源码 revision
-> `4c90cbd25d0c851b528461b63e59fe74a094254d`。2026-12-22 在 aarch64 构建机以
-> Docker 29.1.3 + nitro-cli 1.4.5 清空缓存双次构建，两次一致（`REPRO_RESULT=MATCH`）；
-> `PCR0_A == PCR0_B`。本版在 vendored `btls-sys` 0.5.6 的 BoringSSL 中登记 TLS 1.3
-> ML-DSA 签名算法（`mldsa44` / `mldsa65` / `mldsa87`，`0x0904`–`0x0906`），其余受度量源
-> 与 revision `da29634a` 一致。此前生产值 `4643d6b6…22d2a`（revision `da29634a`，单帧请求体上限
-> 100MiB）、`437cbab8…1dec2`（revision `03fe2a3e`，192-worker 池、1860 秒受度量 I/O 兜底、
-> Grok 1.0.24 混合密钥交换与签名配置）及更早的 `b1ec0580…f880` 作为历史值保留。
+> `0a4b41a9e870158b8d1bbc005d92c03f050c329a`。2026-12-24 在 aarch64 构建机以
+> Docker 29.1.3 + nitro-cli 1.4.5 无缓存双次构建，两次一致（`PCR0_A == PCR0_B`）。
+> 本版把飞地 worker 池从 192 提高到 384（同时处理的请求数），其余受度量源与 revision
+> `4c90cbd2` 一致。此前生产值 `d6c4f4ff…138cc`（revision `4c90cbd2`，在 vendored `btls-sys`
+> 0.5.6 的 BoringSSL 中登记 TLS 1.3 ML-DSA 签名算法 `mldsa44` / `mldsa65` / `mldsa87`）、
+> `4643d6b6…22d2a`（revision `da29634a`，单帧请求体上限 100MiB）、`437cbab8…1dec2`
+> （revision `03fe2a3e`，192-worker 池、1860 秒受度量 I/O 兜底、Grok 1.0.24 混合密钥交换与
+> 签名配置）及更早的 `b1ec0580…f880` 作为历史值保留。
 
 > 飞地源逐字节敏感:`enclave/src/**` 改任一字节(**包括注释**)都可能改变 PCR0;`Cargo.toml`、`Cargo.lock`、
 > `Dockerfile`、`vendor/**` 同为构建输入 → 改动其中任何一项都须重走本流程,确认或更新规范值。
 
-2026-12-22 已核验运行中的生产飞地使用上述规范 PCR0。
+2026-12-24 已核验运行中的生产飞地使用上述规范 PCR0。
 
 ## 钉死的输入(改任一项 PCR0 都会变)
 
@@ -53,7 +54,7 @@ d6c4f4ffc9d51d3c23433afb844b42a4360a78cba8d44b1c6541a4640dbf00515b1623fba6337c86
 ## 第三方复算与比对(不信运营方)
 
 ```bash
-# 1. 复现上面的规范值时 checkout 4c90cbd25d0c851b528461b63e59fe74a094254d
+# 1. 复现上面的规范值时 checkout 0a4b41a9e870158b8d1bbc005d92c03f050c329a
 # 2. 在对齐工具链的 aarch64 机器上双构(--no-cache),两次 PCR0 必须逐字节一致
 cd enclave
 docker build --no-cache -t attest:audit .

@@ -61,24 +61,23 @@ measured TCB lives in [`enclave/`](enclave); built twice with a pinned toolchain
 **Canonical PCR0 of the current production release:**
 
 ```
-d6c4f4ffc9d51d3c23433afb844b42a4360a78cba8d44b1c6541a4640dbf00515b1623fba6337c86a7b72645ed9138cc
+0d41dc0316228fbea586b6c7287d218fefa84ae4586a02e1188ac519581ee5ee89566dadbe8e16d2f88fc7eb9ea41d77
 ```
 
 This production value corresponds to measured-source revision
-`4c90cbd25d0c851b528461b63e59fe74a094254d`. On 2026-12-22 it was built twice
-from empty caches on an aarch64 host with Docker 29.1.3 and nitro-cli 1.4.5;
-both builds produced the value above. This revision registers the TLS 1.3
-ML-DSA signature algorithms (`mldsa44` / `mldsa65` / `mldsa87`, `0x0904`–`0x0906`)
-in vendored `btls-sys` 0.5.6's BoringSSL so TLS profiles can list them in
-`signature_algorithms`; the rest of the measured source,
-including the 100 MiB single-frame request-body limit, the 192-worker pool, the
-1860-second measured I/O guards and the Grok 1.0.24 profile, is unchanged from
-revision `da29634a`. The previous production PCR0s `4643d6b6…22d2a` (revision
-`da29634a`), `437cbab8…1dec2` (revision `03fe2a3e`) and `b1ec0580…f880` remain
-historical. Full procedure:
+`0a4b41a9e870158b8d1bbc005d92c03f050c329a`. On 2026-12-24 it was built twice
+without a build cache on an aarch64 host with Docker 29.1.3 and nitro-cli 1.4.5;
+both builds produced the value above. This revision raises the enclave worker
+pool from 192 to 384 concurrent requests; the rest of the measured source,
+including the TLS 1.3 ML-DSA signature algorithms in vendored `btls-sys`, the
+100 MiB single-frame request-body limit, the 1860-second measured I/O guards and
+the Grok 1.0.24 profile, is unchanged from revision `4c90cbd2`. The previous
+production PCR0s `d6c4f4ff…138cc` (revision `4c90cbd2`), `4643d6b6…22d2a`
+(revision `da29634a`), `437cbab8…1dec2` (revision `03fe2a3e`) and
+`b1ec0580…f880` remain historical. Full procedure:
 [`docs/tee-reproducible-build.md`](docs/tee-reproducible-build.md).
 
-**Production status checked on 2026-12-22:** the running enclave measures the canonical value above.
+**Production status checked on 2026-12-24:** the running enclave measures the canonical value above.
 
 ## Specification
 
