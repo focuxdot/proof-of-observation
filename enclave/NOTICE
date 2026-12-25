@@ -24,8 +24,14 @@ Derived from the OpenBSD `cert.pem` (lineage: Mozilla NSS, MPL-2.0). The origina
 has no system trust store, so this bundle is compiled in (`include_bytes!`) and used to
 validate upstream server certificates.
 
+zstd / zstd-safe / zstd-sys (crates.io), bundled libzstd C source
+-----------------------------------------------------------------
+Decodes `Content-Encoding: zstd` upstream responses. libzstd is dual-licensed under the
+BSD license and GPLv2 (used here under BSD); the Rust bindings are MIT / Apache-2.0.
+
 Other Rust crate dependencies
 -----------------------------
 aws-nitro-enclaves-nsm-api, ed25519-dalek, sha2, serde, serde_bytes, serde_json, base64,
-vsock, getrandom, and their transitive dependencies. See `Cargo.lock` for the full pinned
+vsock, getrandom, flate2 (miniz_oxide backend), brotli-decompressor, and their transitive
+dependencies. See `Cargo.lock` for the full pinned
 set; each crate's license is declared in its own metadata on crates.io.

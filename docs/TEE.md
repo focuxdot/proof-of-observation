@@ -1,6 +1,6 @@
 # proof-of-observation — 出口自证(总纲)
 
-一个 AWS Nitro enclave:在飞地内终结上游 TLS、流式哈希响应、对一份 `tee-exchange-v2` 字段分解声明做
+一个 AWS Nitro enclave:在飞地内终结上游 TLS、流式哈希响应、对一份 `tee-exchange-v2` / `tee-exchange-v3` 字段分解声明做
 Ed25519 签名,并用 NSM attestation 把签名公钥 + PCR0 绑定到 AWS Nitro 根 —— 让用户能**自己验证**:
 拿到的响应确实来自指定上游、且字节未被篡改,**无需信任中转方**。
 
@@ -23,8 +23,9 @@ Ed25519 签名,并用 NSM attestation 把签名公钥 + PCR0 绑定到 AWS Nitro
 
 1. 父实例经 vsock 送来 `REQUEST_HEAD`(JSON 元数据)+ `REQUEST_BODY`。
 2. 飞地经 vsock-proxy 建 TLS 直连上游(用**编入镜像的 CA bundle** 校验真证书),发 HTTP 请求。
-3. **边读边喂哈希、不缓冲整段**,流式把响应转发回父实例。
-4. 按 `tee-exchange-v2` 规范构建字段分解声明 → 用飞地私钥(开机生成、**永不出飞地**)签 → 取**绑入本次 nonce** 的 attestation。
+3. **边读边喂哈希、不缓冲整段**,流式把响应转发回父实例。v3 请求里飞地先解开上游的 `Content-Encoding`(gzip / deflate / br / zstd),
+   对解开后的字节哈希并转发,同时按父实例传来的规则从 SSE 里取型号和回答文字。
+4. 按 `tee-exchange-v2` / `tee-exchange-v3` 规范构建字段分解声明 → 用飞地私钥(开机生成、**永不出飞地**)签 → 取**绑入本次 nonce** 的 attestation。
 5. 回 attestation + 响应 + 签名声明(proof)。
 
 飞地是**受度量 TCB**:它做什么,就是公布的 PCR0 所度量的那份代码(见 §4)。
@@ -37,7 +38,10 @@ Ed25519 签名,并用 NSM attestation 把签名公钥 + PCR0 绑定到 AWS Nitro
 - ⚠️ 中转方(父实例)仍**短暂经手明文**(只是从不持久化)。若你的威胁模型要求中转方也看不到明文,本方案不覆盖。
 
 签名覆盖面:`nonce`、`upstream-host`、`upstream-path`(去 query)、`http-method`、`http-status`、
-`resp-content-type`、`request-body-sha256`、`response-body-sha256`。凭证头(`Authorization`)**不进签名**。
+`resp-content-type`、`request-body-sha256`、`response-body-sha256`;v3 另含 `model-rule`、`response-model`、
+`text-rule`、`response-text-sha256`(规则原文 + 按规则取到的型号与回答文字哈希,见
+[`proof-of-observation-protocol-v1.md`](proof-of-observation-protocol-v1.md) §5.5)。凭证头(`Authorization`)**不进签名**。
+中转改过响应(例如消息 ID)时整包哈希对不上,但 v3 的型号和回答文字仍可单独核对;验证器只认它自己表里的规则。
 残余风险(headers / query 不绑定)见 [`tee-signing-v2-design.md`](tee-signing-v2-design.md) §9。
 
 ## 3. 客户端怎么验

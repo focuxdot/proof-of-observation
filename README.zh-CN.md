@@ -27,7 +27,9 @@
 1. **在 enclave 内终结上游 TLS 连接** —— 使用编入受度量镜像的 CA bundle 验证上游证书；
 2. **边流式返回响应、边计算哈希** —— 不缓冲完整响应体；
 3. **签名一份 `tee-exchange-v2` 字段分解声明**（Ed25519），把路由事实
-   （host / path / method / status / content-type）与请求体、响应体哈希绑定在一起；
+   （host / path / method / status / content-type）与请求体、响应体哈希绑定在一起。
+   `tee-exchange-v3` 声明还会解开响应的 `Content-Encoding`，并签上型号和回答文字的哈希
+   （按每次请求传入、同样签进声明的规则提取），响应其他部分被改过时这两项也能单独核对；
 4. 附带一份 **NSM attestation**，把签名公钥和 enclave 的 **PCR0** 绑定到 AWS Nitro 根。
 
 签名密钥在启动时生成，并且**永不离开 enclave**。

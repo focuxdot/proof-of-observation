@@ -29,7 +29,10 @@ For each request, the enclave:
    certificate against a CA bundle compiled into the measured image;
 2. **streams the response back while hashing it** — no full-body buffering;
 3. **signs a `tee-exchange-v2` field-decomposition statement** (Ed25519) that binds the route
-   (host / path / method / status / content-type) and the request & response body hashes;
+   (host / path / method / status / content-type) and the request & response body hashes. A
+   `tee-exchange-v3` statement also decodes the response `Content-Encoding` and signs the model and
+   a hash of the answer text, taken by per-request rules that are signed with them, so both stay
+   checkable when other parts of the response were changed;
 4. attaches an **NSM attestation** binding the signing public key and the enclave's **PCR0** to
    the AWS Nitro root.
 

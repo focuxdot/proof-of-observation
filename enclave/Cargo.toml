@@ -23,6 +23,9 @@ tokio = { version = "=1.52.3", features = ["rt"] }
 indexmap = "=2.12.0"
 btls = { version = "0.5", features = ["prefix-symbols"] } # prefix-symbols → 与 vendored openssl 同二进制共存(避免符号冲突)
 openssl = { version = "0.10", features = ["vendored"] }
+flate2 = "1.1.11"
+brotli-decompressor = "6.4.2"
+zstd = { version = "0.13.3", default-features = false }
 
 # btls-sys with BoringSSL's ML-DSA signature algorithms registered (see vendor/btls-sys/WOKEY-PATCH.md),
 # so a TLS profile can list them in signature_algorithms. Changes PCR0.

@@ -46,7 +46,7 @@ const result = verifyTeeExchange({
   expectedHost,
 });
 
-console.log('── 客户端流式抽查 · response-only (v2) ──');
+console.log(`── 客户端流式抽查 · response-only (v${proof.v ?? 2}) ──`);
 console.log('module_id :', result.attestation.moduleId);
 console.log('PCR0(文档):', result.attestation.pcr0);
 console.log('绑定公钥  :', result.attestation.publicKey);
@@ -63,6 +63,6 @@ if (restoredLfLineEndings) {
 }
 console.log('──');
 for (const c of result.checks) console.log(`  ${c.ok ? '✅' : '❌'} ${String(c.name).padEnd(6, '　')} ${c.detail}`);
-console.log(`  判定: ${result.ok ? '✅ 全过——真飞地跑审计镜像、签了你收到的这段响应(未篡改),host 已签名覆盖' : '❌ 校验失败'}`);
+console.log(`  判定: ${result.ok ? '✅ 全过——真飞地跑审计镜像、签了你收到的这段响应(未篡改),host 已签名覆盖' : result.answerOk ? '⚠️ 型号与回答文字已验证,但整包字节与签名不一致(中转改过响应的其他部分,例如消息 ID)' : '❌ 校验失败'}`);
 console.log('  注: response-only 未含请求绑定;要连「答的就是我这条请求」一并钉,用整 bundle(verify-real-bundle)。');
 process.exit(result.ok ? 0 : 1);

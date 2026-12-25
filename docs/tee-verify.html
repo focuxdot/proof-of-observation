@@ -328,6 +328,7 @@
   .result-check-head { display:flex; align-items:center; gap:8px; margin-bottom:6px; }
   .result-check-ico { flex:none; width:16px; height:16px; border-radius:50%; display:grid; place-items:center; color:var(--btn-fg); background:var(--ok); }
   .result-check.bad .result-check-ico { background:var(--bad); }
+  .result-check.skip .result-check-ico { background:var(--dim); }
   .result-check-title { font-size:13px; font-weight:800; color:var(--fg); line-height:1.35; }
   .result-check-detail { font-size:11.5px; color:var(--dim); line-height:1.55; }
   .result-check.bad .result-check-detail { color:var(--bad); }
@@ -1213,6 +1214,138 @@ function buildV2Statement(t){
   ];
   return te.encode(lines.map(l=>l+'\n').join(''));
 }
+// <v3-extract> v3 声明与提取:与 verifier/signing.ts buildV3Statement / extractV3、飞地 extract.rs 逐字节一致(golden 向量 cases_v3 锁)。
+const SIGNING_DOMAIN_V3 = 'tee-exchange-v3';
+// 本页认可的提取规则(按签名覆盖的 host + path)。proof 里的规则须逐字相同,型号和回答文字才算验过。
+const ACCEPTED_EXTRACT_RULES = {
+  'api.anthropic.com': {
+    '/v1/messages': {
+      model: '[/type=message_start]/message/model',
+      text: '[/type=content_block_delta][/delta/type=text_delta]/delta/text',
+    },
+  },
+};
+function acceptedExtractRules(host,path){
+  const byHost=ACCEPTED_EXTRACT_RULES[String(host||'').toLowerCase()];
+  return byHost ? byHost[String(path||'').split('?')[0]] : undefined;
+}
+function buildV3Statement(t){
+  const lines=[
+    SIGNING_DOMAIN_V3,
+    'nonce='+t.nonce,
+    'upstream-host='+String(t.upstream_host||'').toLowerCase(),
+    'upstream-path='+pathNoQuery(t.upstream_path),
+    'http-method='+String(t.http_method||'').toUpperCase(),
+    'http-status='+String(t.http_status),
+    'resp-content-type='+String(t.resp_content_type||''),
+    'request-body-sha256='+t.request_body_sha256,
+    'response-body-sha256='+t.response_body_sha256,
+    'model-rule='+String(t.model_rule||''),
+    'response-model='+String(t.response_model||''),
+    'text-rule='+String(t.text_rule||''),
+    'response-text-sha256='+String(t.response_text_sha256||''),
+  ];
+  return te.encode(lines.map(l=>l+'\n').join(''));
+}
+const EX_MAX_RULE=256, EX_MAX_EVENT=1024*1024, EX_MAX_MODEL=128;
+function exPrintable(s){for(let i=0;i<s.length;i++){const c=s.charCodeAt(i);if(c<0x21||c>0x7e)return false;}return true;}
+function exValidPointer(p){
+  if(!p.startsWith('/')||/[\[\]=]/.test(p))return false;
+  for(let i=0;i<p.length;i++){if(p[i]==='~'&&p[i+1]!=='0'&&p[i+1]!=='1')return false;}
+  return true;
+}
+function parseExtractRule(raw){
+  if(!raw||raw.length>EX_MAX_RULE||!exPrintable(raw))return null;
+  const conditions=[];let rest=raw;
+  while(rest.startsWith('[')){
+    const end=rest.indexOf(']');if(end<0)return null;
+    const inner=rest.slice(1,end);const eq=inner.indexOf('=');if(eq<0)return null;
+    const pointer=inner.slice(0,eq), literal=inner.slice(eq+1);
+    if(!exValidPointer(pointer)||!literal||literal.includes('['))return null;
+    conditions.push([pointer,literal]);rest=rest.slice(end+1);
+  }
+  if(!exValidPointer(rest))return null;
+  return {raw,conditions,target:rest};
+}
+function exPointerGet(value,pointer){
+  let target=value;
+  for(const rawToken of pointer.split('/').slice(1)){
+    const token=rawToken.split('~1').join('/').split('~0').join('~');
+    if(Array.isArray(target)){ if(!/^(0|[1-9][0-9]*)$/.test(token))return undefined; target=target[Number(token)]; }
+    else if(target!==null&&typeof target==='object'){ if(!Object.prototype.hasOwnProperty.call(target,token))return undefined; target=target[token]; }
+    else return undefined;
+    if(target===undefined)return undefined;
+  }
+  return target;
+}
+function exSelect(rule,ev){
+  for(const [pointer,literal] of rule.conditions){ if(exPointerGet(ev,pointer)!==literal)return undefined; }
+  const v=exPointerGet(ev,rule.target);
+  return typeof v==='string'?v:undefined;
+}
+// 飞地用 serde_json 解析事件:补上它会拒绝而 JSON.parse 接受的三种情况 —— 不成对的 \u 代理项、溢出成无穷大的数字、嵌套超过 127 层。
+const EX_LONE=/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const EX_MAX_DEPTH=127;
+function exOutsideSerde(v,level){
+  if(typeof v==='string')return EX_LONE.test(v);
+  if(typeof v==='number')return !Number.isFinite(v);
+  if(v===null||typeof v!=='object')return false;
+  const inner=level+1;
+  if(inner>EX_MAX_DEPTH)return true;
+  if(Array.isArray(v))return v.some(x=>exOutsideSerde(x,inner));
+  return Object.entries(v).some(([k,x])=>EX_LONE.test(k)||exOutsideSerde(x,inner));
+}
+// 语义:只读 text/event-stream;行以 LF 结束、去掉一个结尾 CR;同一事件的 data 行用 LF 拼接,空行结束事件,结尾未结束的事件丢弃;
+// 首字节不是 { 的载荷跳过;以 { 开头的必须是合法 JSON、单个事件不超过 1 MiB,否则两项结果都留空。
+async function extractV3(body,rules,contentType){
+  const modelRule=rules&&rules.model?parseExtractRule(rules.model):null;
+  const textRule=rules&&rules.text?parseExtractRule(rules.text):null;
+  const active=!!(modelRule||textRule)&&String(contentType||'').split(';')[0].trim().toLowerCase()==='text/event-stream';
+  const strict=new TextDecoder('utf-8',{fatal:true});
+  let failed=false, model, modelDecided=false;
+  const textParts=[];
+  const onEvent=(payload)=>{
+    if(payload[0]!==0x7b)return;
+    let ev;
+    try{ ev=JSON.parse(strict.decode(payload)); }catch{ failed=true; return; }
+    if(exOutsideSerde(ev,0)){ failed=true; return; }
+    if(!modelDecided&&modelRule){ const s=exSelect(modelRule,ev); if(s!==undefined){ model=(s.length>0&&s.length<=EX_MAX_MODEL&&exPrintable(s))?s:undefined; modelDecided=true; } }
+    if(textRule){ const s=exSelect(textRule,ev); if(s!==undefined)textParts.push(te.encode(s)); }
+  };
+  if(active){
+    let data=[], dataBytes=0, hasData=false, start=0;
+    while(!failed){
+      const lf=body.indexOf(0x0a,start);
+      if(lf<0){ if(body.length-start>EX_MAX_EVENT)failed=true; break; }
+      if(lf-start>EX_MAX_EVENT){ failed=true; break; }
+      let line=body.subarray(start,lf); start=lf+1;
+      if(line[line.length-1]===0x0d)line=line.subarray(0,line.length-1);
+      if(line.length===0){
+        if(hasData){ const payload=concat(data); data=[]; dataBytes=0; hasData=false; onEvent(payload); }
+        continue;
+      }
+      if(line[0]===0x3a)continue;
+      const colon=line.indexOf(0x3a);
+      const field=colon<0?line:line.subarray(0,colon);
+      let value=colon<0?line.subarray(line.length):line.subarray(colon+1);
+      if(value[0]===0x20)value=value.subarray(1);
+      if(field.length!==4||field[0]!==0x64||field[1]!==0x61||field[2]!==0x74||field[3]!==0x61)continue;
+      if(hasData){ data.push(Uint8Array.of(0x0a)); dataBytes+=1; }
+      data.push(value); dataBytes+=value.length; hasData=true;
+      if(dataBytes>EX_MAX_EVENT)failed=true;
+    }
+  }
+  const ok=active&&!failed;
+  let textHex='';
+  if(ok&&textRule){ textHex=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',concat(textParts)))).map(b=>b.toString(16).padStart(2,'0')).join(''); }
+  return {
+    modelRule:modelRule?modelRule.raw:'',
+    responseModel:ok?(model||''):'',
+    textRule:textRule?textRule.raw:'',
+    responseTextSha256Hex:textHex,
+  };
+}
+// </v3-extract>
 function attestationSigningBytes(a){return te.encode(JSON.stringify({module_id:a.module_id,pcr0:a.pcr0,public_key:a.public_key,timestamp:a.timestamp}));}
 async function importSpkiPem(pem){const der=b64ToBytes(pem.replace(/-----[^-]+-----/g,'').replace(/\s+/g,''));return crypto.subtle.importKey('spki',der,{name:'Ed25519'},false,['verify']);}
 async function importSpkiB64(b){return crypto.subtle.importKey('spki',b64ToBytes(b),{name:'Ed25519'},false,['verify']);}
@@ -1341,7 +1474,7 @@ async function runChecks(bundle, trust, nonceField){
   let valid=false, bodyOk=false, recomputed='—', sigErr='';
   try{
     if(hasResponseBody) recomputed=bytesToHex(await sha256(b64ToBytes(bundle.responseBody_b64)));
-    const statement=buildV2Statement(t);
+    const statement=t.v===3?buildV3Statement(t):buildV2Statement(t);
     const pk=await importSpkiB64(t.public_key);
     valid=await edVerify(pk,t.signature,statement);
     bodyOk=hasResponseBody && recomputed===t.response_body_sha256;
@@ -1352,6 +1485,22 @@ async function runChecks(bundle, trust, nonceField){
   const fresh = fTimeValid===null ? 'na' : (fChainOk ? (fTimeValid?'ok':'expired') : 'na');
   const servedModel=extractServedModel(bundle.responseBody_b64);
   const respOk=valid&&(hasResponseBody?bodyOk:true);
+  // v3:型号与回答文字。规则须是本页认可的那条,再用同一规则从你收到的响应里重算、与签名覆盖的值比对。
+  let answer=null;
+  if(t.v===3&&(t.response_model||t.response_text_sha256)){
+    const accepted=acceptedExtractRules(t.upstream_host,t.upstream_path);
+    const ruleOk=!!accepted&&t.model_rule===accepted.model&&t.text_rule===accepted.text;
+    // 不核对的两种情况(不算失败):规则不是本页认可的(不替网关选的规则背书),或没贴响应正文。验签没过时照常判失败。
+    const skipReason=!valid?null:(!ruleOk?'rule':(!hasResponseBody?'nobody':null));
+    let mine=null;
+    try{ if(valid&&!skipReason) mine=await extractV3(b64ToBytes(bundle.responseBody_b64),{model:t.model_rule,text:t.text_rule},t.resp_content_type); }catch{}
+    const modelOk=!!t.response_model&&!!mine&&mine.responseModel===t.response_model;
+    const textOk=!!t.response_text_sha256&&!!mine&&mine.responseTextSha256Hex===t.response_text_sha256;
+    answer={ruleOk, skipReason, model:t.response_model||'', modelSigned:!!t.response_model, textSigned:!!t.response_text_sha256, modelOk, textOk,
+      ok:!!t.response_model&&!!t.response_text_sha256&&modelOk&&textOk};
+  }
+  // 整包哈希对不上、但型号和回答文字都验过:网关改过响应的其他部分(例如消息 ID)。
+  const answerOnly=!!(answer&&answer.ok&&valid&&hasResponseBody&&!bodyOk);
   const esc=s=>String(s).replace(/[<&]/g,c=>c==='<'?'&lt;':'&amp;');
   const none=()=>L('(无)','(none)');
 
@@ -1521,8 +1670,8 @@ async function runChecks(bundle, trust, nonceField){
          : L('nonce 不同源 —— 把别处的 attestation 拼接到了这条响应上。','Nonce mismatch: another attestation was spliced into this response.'))};
 
   // 段C 本次响应 → 可信回答(消费:段B 的可信签名钥)
-  const signedFacts = servedModel
-    ? L('来源 <b>','source <b>')+esc(host)+L('</b>、模型 <b>','</b>, model <b>')+esc(servedModel)+L('</b> 与响应内容','</b>, and response content')
+  const signedFacts = (answer&&answer.modelOk)
+    ? L('来源 <b>','source <b>')+esc(host)+L('</b>、型号 <b>','</b>, model <b>')+esc(answer.model)+L('</b> 与响应内容','</b>, and response content')
     : L('来源 <b>','source <b>')+esc(host)+L('</b> 与响应内容','</b> and response content');
   const cModals = {
     hash:
@@ -1536,7 +1685,7 @@ async function runChecks(bundle, trust, nonceField){
       '<p>'+L('想连签名一起验完整 bundle(需仓库 + tsx):','To verify the full bundle including the signature (requires repo + tsx):')+'</p>'+
       bundleSelf(L('看 <code>响应签名 ✅</code>,且 module/host 与你的一致','<code>response signature ✅</code>, with module/host matching your material'))+
       '<p class="mlabel">'+L('③ 原理','③ Principle')+'</p>'+
-      '<p class="mwhy">'+L('TEE签名覆盖的是<b>响应正文的 SHA-256</b>;proof 不携带正文本身,只携带这个哈希。你手里的字节重算哈希 == 被签名的哈希 ⟹ 一字未改。','The TEE signature covers the <b>SHA-256 of the response body</b>. The proof carries the hash, not the body. If the hash recomputed from your bytes equals the signed hash, the bytes are unchanged.')+(servedModel?L(' 实际型号 <b>',' The actual model <b>')+esc(servedModel)+L('</b>、','</b> and '):' ')+L('来自 host <b>','host <b>')+esc(host)+L('</b> 也随签名覆盖,不可篡改。','</b> are covered by the signature and cannot be tampered with.')+'</p>',
+      '<p class="mwhy">'+L('TEE签名覆盖的是<b>响应正文的 SHA-256</b>;proof 不携带正文本身,只携带这个哈希。你手里的字节重算哈希 == 被签名的哈希 ⟹ 一字未改。','The TEE signature covers the <b>SHA-256 of the response body</b>. The proof carries the hash, not the body. If the hash recomputed from your bytes equals the signed hash, the bytes are unchanged.')+L(' 来源 host <b>',' The source host <b>')+esc(host)+L('</b> 也在签名里,不可篡改。','</b> is also in the signature and cannot be tampered with.')+(t.v===3?L(' 网关改过响应(例如消息 ID)时这一步对不上,型号和回答文字另有两项单独核对(步骤3、4)。',' When the gateway changed the response (for example message IDs), this step fails; the model and answer text are checked separately in steps 3 and 4.'):L(' 响应里的型号只有在这一步通过时才可信。',' The model named in the response is only trustworthy when this step passes.'))+'</p>',
     verify:
       '<h3>'+L('步骤2 · 这份声明,真是段B 那把公钥签的吗?——Ed25519 验签','Step 2 · Was this statement signed by the public key from stage B? Ed25519 check.')+'</h3>'+
       '<p class="mlabel">'+L('① 解析结果','① Parsed result')+'</p>'+
@@ -1549,7 +1698,7 @@ async function runChecks(bundle, trust, nonceField){
   };
   const stageC = {
     key:'C', title:L('本次响应','This response'), q:L('你看到的这段响应,正是TEE转发的官方原文吗?','Is the response you saw exactly the official response forwarded by the TEE?'),
-    ok:respOk, warn:respOk && !hasResponseBody,
+    ok:respOk||answerOnly, warn:(respOk && !hasResponseBody)||answerOnly,
     headline:L('用段B 那把钥匙验签 + 重算哈希,确认你看到的响应没被动过','Verify the signature with the stage-B key and recompute the hash to confirm the response bytes were not changed.'),
     steps:[
       {n:1, ok:hasResponseBody?bodyOk:valid, skip:!hasResponseBody, modalKey:hasResponseBody?'hash':null, title:L('你收到的响应一字未改吗?','Were the response bytes unchanged?'),
@@ -1559,17 +1708,25 @@ async function runChecks(bundle, trust, nonceField){
             '<div class="vc-hash-row"><span class="vc-hash-k">'+L('签名覆盖','signed hash')+'</span><span class="vc-hash-v" title="'+esc(t.response_body_sha256)+'">'+short(t.response_body_sha256)+'</span></div>'+
           '</div>'):L('你没贴响应正文 —— 无法重算哈希(只能确认TEE签过这个哈希)','No response body was provided, so the hash cannot be recomputed. The page can only confirm the TEE signed this hash.')},
       {n:2, ok:valid, modalKey:'verify', title:L('声明真是这TEE签的吗?—— Ed25519 验签','Was the statement signed by this TEE? Ed25519 check.'),
-        line:L('用段B 的公钥验签名(覆盖 host/型号/nonce/响应哈希) → <b>','Verify the signature with the stage-B public key (covering host/model/nonce/response hash) → <b>')+(valid?L('确由TEE签出 ✓','signed by the TEE ✓'):(sigErr?L('验签异常 ✗','verification error ✗'):L('验签失败 ✗','verification failed ✗')))+'</b>'},
-    ],
+        line:(t.v===3?L('用段B 的公钥验签名(覆盖 host/nonce/响应哈希/型号/回答文字哈希) → <b>','Verify the signature with the stage-B public key (covering host/nonce/response hash/model/answer-text hash) → <b>'):L('用段B 的公钥验签名(覆盖 host/nonce/响应哈希) → <b>','Verify the signature with the stage-B public key (covering host/nonce/response hash) → <b>'))+(valid?L('确由TEE签出 ✓','signed by the TEE ✓'):(sigErr?L('验签异常 ✗','verification error ✗'):L('验签失败 ✗','verification failed ✗')))+'</b>'},
+    ].concat(answer&&answer.modelSigned?[{n:3, ok:answer.modelOk, skip:!!answer.skipReason, title:L('型号是上游原样吗?','Is the model the upstream value?'),
+        line:answer.skipReason==='rule'?L('取型号的规则不是本页认可的 → <b>未核对</b>','The model rule is not one this page accepts → <b>not checked</b>')
+          :answer.skipReason==='nobody'?L('签名覆盖的型号 <b>','Signed model <b>')+esc(answer.model)+L('</b>;你没贴响应正文,无法和你收到的核对','</b>; no response body was provided, so it cannot be compared with what you received')
+          :L('签名覆盖的型号 <b>','Signed model <b>')+esc(answer.model)+L('</b>,用同一规则从你收到的响应里取 → <b>','</b>; the same rule applied to your response → <b>')+(answer.modelOk?L('一致 ✓','matches ✓'):L('不一致 ✗','does not match ✗'))+'</b>'}]:[])
+    .concat(answer&&answer.textSigned?[{n:answer.modelSigned?4:3, ok:answer.textOk, skip:!!answer.skipReason, title:L('回答文字是上游原样吗?','Is the answer text the upstream text?'),
+        line:answer.skipReason==='rule'?L('取回答文字的规则不是本页认可的 → <b>未核对</b>','The answer-text rule is not one this page accepts → <b>not checked</b>')
+          :answer.skipReason==='nobody'?L('你没贴响应正文,无法核对回答文字','No response body was provided, so the answer text cannot be checked')
+          :L('你收到的回答文字算出的哈希 == 签名覆盖的回答文字哈希 → <b>','Hash of the answer text you received == signed answer-text hash → <b>')+(answer.textOk?L('一致 ✓','matches ✓'):L('不一致 ✗','does not match ✗'))+'</b>'+L('(工具调用、思考内容不在这一项里)',' (tool calls and thinking are not part of this check)')}]:[]),
     modals:cModals,
     soft: null,
     produces: !valid ? (sigErr?(L('验签异常:','verification error: ')+esc(sigErr)):L('签名未通过 → 来源与内容都无法确认。','signature failed; source and content cannot be trusted.'))
       : !hasResponseBody ? L('声明验签通过:host / nonce / 响应哈希确由TEE签出;但你<b>没贴响应正文</b>,无法证明看到的字节 == 这个哈希。','statement signature passed: host / nonce / response hash were signed by the TEE, but <b>no response body was provided</b>, so the page cannot prove the bytes you saw match that hash.')
       : bodyOk ? (L('得到 <b>可信回答</b> —— ','Result: <b>trusted response</b>. ')+signedFacts+L('已完成核验。',' verified.'))
+      : answerOnly ? L('整包哈希对不上:网关改过响应的其他部分(例如消息 ID)。型号 <b>','The full-body hash does not match: the gateway changed other parts of the response (for example message IDs). The model <b>')+esc(answer.model)+L('</b> 和回答文字与TEE签名一致,没有被改。','</b> and the answer text match the TEE signature and were not changed.')
       : L('响应正文哈希 ≠ 签名覆盖值 → 这段被改过了。','response-body hash does not match the signed value; this response was modified.')};
 
   const stages=[stageA, stageB, stageC];
-  return {ok:stages.every(s=>s.ok), stages, fresh, mode:hasResponseBody?'full':'proof-only', servedModel, host, pcr0:attPcr0||t.pcr0||''};
+  return {ok:stages.every(s=>s.ok), stages, fresh, mode:hasResponseBody?'full':'proof-only', servedModel, host, pcr0:attPcr0||t.pcr0||'', answer, answerOnly, v3:t.v===3};
 }
 
 // ───────── UI ─────────
@@ -1588,7 +1745,7 @@ const I18N={
     step1:'存下响应材料(response.sse / response.multipart)', step2:'贴 / 拖进下面的框', step3:'点「验证」,看顶部结论',
     localBadge:'🔒 纯本地运行 · 全程无网络请求(DevTools「Network」可核)· 可断网用',
     howSummary:'技术上怎么做到的?',
-    howNote:'验证 <span class="term" title="可信执行环境(Trusted Execution Environment)· 本页实例 = AWS Nitro Enclaves —— 代码与签名密钥跑在隔离硬件里,机器管理员不能取出密钥或伪造签名">TEE</span>(AWS Nitro Enclaves)的 attestation 链到 AWS 根、PCR0 匹配审计镜像;再用文档背书的公钥对<b>字段分解声明</b>(路由/来源明文可还原 + 请求体/响应体各自 sha256)做 Ed25519 验签。纯前端 WebCrypto,零依赖、无网络。',
+    howNote:'验证 <span class="term" title="可信执行环境(Trusted Execution Environment)· 本页实例 = AWS Nitro Enclaves —— 代码与签名密钥跑在隔离硬件里,机器管理员不能取出密钥或伪造签名">TEE</span>(AWS Nitro Enclaves)的 attestation 链到 AWS 根、PCR0 匹配审计镜像;再用文档背书的公钥对<b>字段分解声明</b>(路由/来源明文可还原 + 请求体/响应体各自 sha256;v3 声明另含型号与回答文字哈希)做 Ed25519 验签。纯前端 WebCrypto,零依赖、无网络。',
     loadTitle:'把你收到的响应放进来',
     dropText:'把 <b>response.sse</b> / <b>response.multipart</b> 文件拖到这里，或点此选择',
     pasteLabel:'或直接粘贴完整响应(连 curl 命令一起贴也行)',
@@ -1637,7 +1794,13 @@ const I18N={
     checkTeeOk:'TEE 远程证明通过', checkTeeBad:'TEE 远程证明失败',
     checkTeeOkDetail:'执行环境为已审计的 AWS Nitro Enclave', checkTeeBadDetail:'执行环境、PCR0 或公钥绑定未通过验证',
     checkSigOk:'响应签名通过', checkSigBad:'响应签名失败',
-    checkSigOkDetail:'来源、模型与正文 hash 被签名覆盖', checkSigBadDetail:'来源或响应 hash 的签名无法验证',
+    checkSigOkDetail:'来源与正文 hash 被签名覆盖', checkSigOkDetailV3:'来源、正文 hash、型号与回答文字 hash 被签名覆盖', checkSigBadDetail:'来源或响应 hash 的签名无法验证',
+    checkModelOk:'型号已验证', checkModelBad:'型号未通过', checkModelOkDetail:(m)=>'上游返回的型号是 '+m+'，与你收到的响应一致', checkModelBadDetail:'签名覆盖的型号与你收到的响应不一致',
+    checkTextOk:'回答文字已验证', checkTextBad:'回答文字未通过', checkTextOkDetail:'你收到的回答文字与上游原样一致（工具调用、思考内容不在这一项里）', checkTextBadDetail:'你收到的回答文字与签名覆盖的不一致',
+    checkAnswerSkipped:'型号与回答文字未核对', checkAnswerSkippedDetail:'签名里的提取规则不是本页认可的规则，本页不替它背书；其他检查项不受影响',
+    checkHashChangedDetail:'网关改过响应的其他部分（例如消息 ID、工具调用 ID），整包字节与签名覆盖的不一致；型号和回答文字见下面两项',
+    answerOnlyTitle:'型号与回答文字已验证', answerOnlyBadge:'响应有改动', answerOnlyBadgeSub:'整包哈希不一致',
+    answerOnlyLead:(host)=>'这条响应来自 '+host+'。网关改过响应里的部分内容（例如消息 ID），所以整包哈希对不上；型号和回答文字与 TEE 签名一致，没有被改。',
     checkHashOk:'正文 hash 匹配', checkHashBad:'正文 hash 不匹配',
     checkHashOkDetail:'还原后的上游正文字节未被篡改', checkHashBadDetail:'还原后的上游正文字节与签名覆盖的 hash 不一致。如果响应是存成文件再上传的，也可能是保存工具改了字节（例如编码转换），请用 curl -o 直接写文件后重试',
     claimedModel:'声称模型', model:'模型', verifyTime:'验证时间', notRecorded:'未记录',
@@ -1694,7 +1857,7 @@ const I18N={
     step1:'Save the response material (response.sse / response.multipart)', step2:'Paste or drop it below', step3:'Click Verify and read the result',
     localBadge:'🔒 Local-only · no network requests (check DevTools Network) · works offline',
     howSummary:'How does this work?',
-    howNote:'The page verifies the <span class="term" title="Trusted Execution Environment. Here: AWS Nitro Enclaves, where code and signing keys run in isolated hardware.">TEE</span> attestation chain to the AWS root, checks PCR0 against the audited image, then verifies the signed statement with Ed25519. The statement binds the route/source fields and request/response SHA-256 hashes. Pure frontend WebCrypto, no dependencies, no network.',
+    howNote:'The page verifies the <span class="term" title="Trusted Execution Environment. Here: AWS Nitro Enclaves, where code and signing keys run in isolated hardware.">TEE</span> attestation chain to the AWS root, checks PCR0 against the audited image, then verifies the signed statement with Ed25519. The statement binds the route/source fields and request/response SHA-256 hashes; a v3 statement also binds the model and an answer-text hash. Pure frontend WebCrypto, no dependencies, no network.',
     loadTitle:'Drop in the response you received',
     dropText:'Drop <b>response.sse</b> / <b>response.multipart</b> here, or click to choose',
     pasteLabel:'Or paste the complete response, curl command included if needed',
@@ -1743,7 +1906,13 @@ const I18N={
     checkTeeOk:'TEE remote attestation passed', checkTeeBad:'TEE remote attestation failed',
     checkTeeOkDetail:'The execution environment is the audited AWS Nitro Enclave', checkTeeBadDetail:'The execution environment, PCR0, or key binding failed verification',
     checkSigOk:'Response signature passed', checkSigBad:'Response signature failed',
-    checkSigOkDetail:'Source, model, and response-body hash are covered by the signature', checkSigBadDetail:'The source or response hash signature could not be verified',
+    checkSigOkDetail:'Source and response-body hash are covered by the signature', checkSigOkDetailV3:'Source, response-body hash, model and answer-text hash are covered by the signature', checkSigBadDetail:'The source or response hash signature could not be verified',
+    checkModelOk:'Model verified', checkModelBad:'Model check failed', checkModelOkDetail:(m)=>'The upstream returned model '+m+', matching the response you received', checkModelBadDetail:'The signed model does not match the response you received',
+    checkTextOk:'Answer text verified', checkTextBad:'Answer text check failed', checkTextOkDetail:'The answer text you received is exactly the upstream text (tool calls and thinking are not part of this check)', checkTextBadDetail:'The answer text you received does not match the signed text',
+    checkAnswerSkipped:'Model and answer text not checked', checkAnswerSkippedDetail:'The extraction rules in the signature are not ones this page accepts, so the page does not vouch for them; the other checks are unaffected',
+    checkHashChangedDetail:'The gateway changed other parts of the response (for example message or tool-call IDs), so the full body does not match the signed hash; see the model and answer-text checks below',
+    answerOnlyTitle:'Model and answer text verified', answerOnlyBadge:'Response modified', answerOnlyBadgeSub:'Full-body hash differs',
+    answerOnlyLead:(host)=>'This response came from '+host+'. The gateway changed part of the response (for example message IDs), so the full-body hash does not match; the model and answer text match the TEE signature and were not changed.',
     checkHashOk:'Response-body hash matched', checkHashBad:'Response-body hash mismatch',
     checkHashOkDetail:'The reconstructed upstream response bytes were not tampered with', checkHashBadDetail:'The reconstructed upstream response bytes do not match the signed hash. If the response was saved to a file first, the saving tool may have changed bytes (for example an encoding conversion); save it with curl -o and try again',
     claimedModel:'Claimed model', model:'Model', verifyTime:'Verified at', notRecorded:'not recorded',
@@ -2071,8 +2240,9 @@ function resultField(label,value){
 }
 function resultCheck(item){
   const ok=item.ok!==false;
-  return '<div class="result-check '+(ok?'ok':'bad')+'">'+
-    '<div class="result-check-head"><span class="result-check-ico">'+resultCheckIcon(ok)+'</span><span class="result-check-title">'+escHtml(item.title)+'</span></div>'+
+  const icon=item.skip?'<svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><path d="M2 5h6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>':resultCheckIcon(ok);
+  return '<div class="result-check '+(item.skip?'skip':(ok?'ok':'bad'))+'">'+
+    '<div class="result-check-head"><span class="result-check-ico">'+icon+'</span><span class="result-check-title">'+escHtml(item.title)+'</span></div>'+
     '<div class="result-check-detail">'+escHtml(item.detail)+'</div>'+
   '</div>';
 }
@@ -2105,7 +2275,7 @@ function renderTrustSummary(o){
     '</div>'+
   '</div>'+
   '<div class="result-fields">'+
-    resultField(kind==='bad'?tt('claimedModel'):tt('model'),model)+
+    resultField((kind==='bad'&&!o.modelVerified)?tt('claimedModel'):tt('model'),model)+
     resultField(L('消息 ID','Message ID'),messageId)+
     resultField(tt('verifyTime'),'<b>'+escHtml(o.verifiedAt||tt('notRecorded'))+'</b>')+
     '<div class="result-field"><div class="result-field-k">PCR0</div><div class="result-field-v result-pcr">'+pcr0+'</div></div>'+
@@ -2478,19 +2648,44 @@ async function runVerification(options={}){
   const teeOk=!!(stageA&&stageA.ok&&stageB&&stageB.ok);
   const sigOk=!!(cSig&&cSig.ok);
   const hashOk=!!(cHash&&cHash.ok&&!cHash.skip);
+  const answer=res.answer;
   const resultChecks=[
     {ok:teeOk,title:teeOk?tt('checkTeeOk'):tt('checkTeeBad'),detail:teeOk?tt('checkTeeOkDetail'):tt('checkTeeBadDetail')},
-    {ok:sigOk,title:sigOk?tt('checkSigOk'):tt('checkSigBad'),detail:sigOk?tt('checkSigOkDetail'):tt('checkSigBadDetail')},
-    {ok:hashOk,title:hashOk?tt('checkHashOk'):tt('checkHashBad'),detail:hashOk?tt('checkHashOkDetail'):tt('checkHashBadDetail')}
+    {ok:sigOk,title:sigOk?tt('checkSigOk'):tt('checkSigBad'),detail:sigOk?tt(res.v3?'checkSigOkDetailV3':'checkSigOkDetail'):tt('checkSigBadDetail')},
+    {ok:hashOk,title:hashOk?tt('checkHashOk'):tt('checkHashBad'),detail:hashOk?tt('checkHashOkDetail'):tt(res.answerOnly?'checkHashChangedDetail':'checkHashBadDetail')}
   ];
-  if(!res.ok){
+  if(answer&&answer.skipReason==='rule') resultChecks.push({skip:true,title:tt('checkAnswerSkipped'),detail:tt('checkAnswerSkippedDetail')});
+  else if(answer&&!answer.skipReason){
+    if(answer.modelSigned) resultChecks.push({ok:answer.modelOk,title:answer.modelOk?tt('checkModelOk'):tt('checkModelBad'),detail:answer.modelOk?tt('checkModelOkDetail',answer.model):tt('checkModelBadDetail')});
+    if(answer.textSigned) resultChecks.push({ok:answer.textOk,title:answer.textOk?tt('checkTextOk'):tt('checkTextBad'),detail:answer.textOk?tt('checkTextOkDetail'):tt('checkTextBadDetail')});
+  }
+  // 型号以签名覆盖、且与收到的响应一致的为准;否则显示响应自报的(标为「声称」)。
+  const shownModel=answer&&answer.modelOk?answer.model:servedModel;
+  if(res.answerOnly){
+    v.className='verdict warn result-summary';
+    v.innerHTML=renderTrustSummary({
+      kind:'warn',
+      title:tt('answerOnlyTitle'),
+      lead:tt('answerOnlyLead','<span class="result-host">'+escHtml(host)+'</span>'),
+      host,
+      model:shownModel,
+      modelVerified:!!(answer&&answer.modelOk),
+      messageId:maskedMessageId,
+      verifiedAt,
+      pcr0:res.pcr0,
+      badgeTitle:tt('answerOnlyBadge'),
+      badgeSub:tt('answerOnlyBadgeSub'),
+      checks:resultChecks
+    });
+  }else if(!res.ok){
     const bad=res.stages.filter(s=>!s.ok).map(s=>L('段','stage ')+s.key+' '+s.title).join(currentLang==='zh'?'、':', ');
     v.className='verdict bad result-summary';
     v.innerHTML=renderTrustSummary({
       kind:'bad',
       title:tt('verifyFailed'),
       host,
-      model:servedModel,
+      model:shownModel,
+      modelVerified:!!(answer&&answer.modelOk),
       messageId:maskedMessageId,
       verifiedAt,
       pcr0:res.pcr0,
@@ -2506,7 +2701,8 @@ async function runVerification(options={}){
       kind:'warn',
       title:tt('verifyWarn'),
       host,
-      model:servedModel,
+      model:shownModel,
+      modelVerified:!!(answer&&answer.modelOk),
       messageId:maskedMessageId,
       verifiedAt,
       pcr0:res.pcr0,
@@ -2520,7 +2716,8 @@ async function runVerification(options={}){
       kind:'ok',
       title:tt('verifyOk'),
       host,
-      model:servedModel,
+      model:shownModel,
+      modelVerified:!!(answer&&answer.modelOk),
       messageId:maskedMessageId,
       verifiedAt,
       pcr0:res.pcr0,

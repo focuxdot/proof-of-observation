@@ -12,18 +12,23 @@
 //   ④ 上游 host:**直接读**签名覆盖的 upstream_host(给了 expectedHost 则比对,否则展示由你判断)
 //   ⑤ 响应签名:用绑定公钥对「重建的声明」验签 + 收到的字节哈希 == 签名覆盖的 response_body_sha256
 //   ⑥ 请求绑定(给了 requestBody 才做):你发的 body 哈希 == 签名覆盖的 request_body_sha256
+//   ⑦ v3 型号 / 回答文字(proof 带了才做):签名里的规则 == 本验证器对该 host+path 认可的规则,
+//      再用同一规则从你收到的响应里重算,== 签名覆盖的 response_model / response_text_sha256
 // 全过 = 不是黑箱。任一不过 = 当场识破。
+//
+// 网关改过响应(例如 Claude 响应里的消息 ID)时整包哈希对不上,⑤ 不过;但 ⑦ 只看型号和回答文字,
+// 它们和签名、attestation 一起通过时 `answerOk` 为 true:你看到的型号和回答文字就是上游原样。
 //
 // 两档:full(给了 requestBody)= 多一项请求绑定(答的就是你这条请求);response-only = 只验响应未篡改 + 读 host。
 
 import { createPublicKey, verify as edVerify } from 'node:crypto';
-import { buildV2Statement, sha256 } from './signing.ts';
+import { buildV2Statement, buildV3Statement, extractV3, sha256 } from './signing.ts';
 // @ts-expect-error 纯 JS 零依赖模块
 import { verifyAttestationDoc as realVerifyAttestationDoc } from './verify-attestation-cose.mjs';
 
 // v2 proof 线格式(docs/tee-signing-v2-design.md §5)。前 9 字段(nonce…response_body_sha256)即签名载荷。
 export interface TeeProofWire {
-  v?: number; // 2
+  v?: number; // 2 | 3
   alg?: string;
   public_key: string; // base64 SPKI
   nonce: string; // base64
@@ -37,6 +42,28 @@ export interface TeeProofWire {
   signature: string; // base64 Ed25519(覆盖重建声明)
   attestation: string; // base64 COSE_Sign1 文档
   pcr0?: string;
+  // v3:规则原文和飞地按规则取到的值(可为空串);签名覆盖。
+  model_rule?: string;
+  response_model?: string;
+  text_rule?: string;
+  response_text_sha256?: string;
+}
+
+/**
+ * 本验证器认可的提取规则(按签名覆盖的 host + path)。proof 里的规则必须逐字等于这里的,型号和回答文字才算验过;
+ * 否则网关可以换一条规则、取一个误导性的字段。新增厂商只改这张表(和网关),不动飞地。
+ */
+export const ACCEPTED_EXTRACT_RULES: Record<string, Record<string, { model: string; text: string }>> = {
+  'api.anthropic.com': {
+    '/v1/messages': {
+      model: '[/type=message_start]/message/model',
+      text: '[/type=content_block_delta][/delta/type=text_delta]/delta/text',
+    },
+  },
+};
+
+export function acceptedExtractRules(host: string, path: string): { model: string; text: string } | undefined {
+  return ACCEPTED_EXTRACT_RULES[host.toLowerCase()]?.[path.split('?')[0] ?? path];
 }
 
 // verify-attestation-cose.mjs verifyAttestationDoc 的返回形状(只取核验用得到的字段)。
@@ -76,6 +103,8 @@ export interface TeeCheck {
 
 export interface TeeVerifyResult {
   ok: boolean;
+  // v3:远程证明、签名、型号、回答文字都通过(整包哈希和请求绑定不计)。v2 或没覆盖时为 false。
+  answerOk: boolean;
   mode: 'full' | 'response-only';
   checks: TeeCheck[];
   attestation: {
@@ -91,6 +120,12 @@ export interface TeeVerifyResult {
     httpMethod: string;
     httpStatus: number;
     respContentType: string;
+  };
+  // v3 签名覆盖的型号(验过才可信,见 checks 里的「型号」项)。
+  answer?: {
+    model: string;
+    modelVerified: boolean;
+    textVerified: boolean;
   };
 }
 
@@ -141,7 +176,8 @@ export function verifyTeeExchange(
   }
 
   // ⑤ 响应签名:对「重建声明」验签 + 收到字节哈希核对。
-  checks.push(verifySignatureCheck(t, input.responseBody));
+  const signature = verifySignatureCheck(t, input.responseBody);
+  checks.push(signature.check);
 
   // ⑥ 请求绑定(full 档):你发的 body 哈希 == 签名覆盖的 request_body_sha256。
   if (full) {
@@ -149,9 +185,16 @@ export function verifyTeeExchange(
     checks.push({ name: '请求绑定', ok: reqOk, detail: reqOk ? '你发的请求体哈希 == 签名覆盖值(答的就是你这条请求)' : '你的请求体哈希 ≠ 签名覆盖值(请求被改 / 不是这条)' });
   }
 
+  // ⑦ v3 型号 / 回答文字。
+  const answer = t.v === 3 ? answerChecks(t, input.responseBody, signature.sigValid) : undefined;
+  if (answer) checks.push(...answer.checks);
+
   const ok = checks.length > 0 && checks.every((c) => c.ok);
+  const answerOk = Boolean(answer?.summary?.modelVerified && answer.summary.textVerified)
+    && checks.every((c) => c.ok || c.name === '响应签名' || c.name === '请求绑定');
   return {
     ok,
+    answerOk,
     mode,
     checks,
     attestation: { moduleId: att?.moduleId, pcr0: att?.pcr0, publicKey: att?.publicKey, nonce: att?.nonce },
@@ -162,33 +205,93 @@ export function verifyTeeExchange(
       httpStatus: t.http_status,
       respContentType: t.resp_content_type,
     },
+    ...(answer?.summary ? { answer: answer.summary } : {}),
   };
 }
 
-// 重建 v2 声明(用 proof 自报的字段值)→ 用绑定公钥验签;再核对收到的字节哈希 == 签名覆盖的响应体哈希。
-function verifySignatureCheck(t: TeeProofWire, responseBody: Buffer): TeeCheck {
-  try {
-    const statement = buildV2Statement({
-      nonceB64: t.nonce,
-      upstreamHost: t.upstream_host,
-      upstreamPath: t.upstream_path,
-      httpMethod: t.http_method,
-      httpStatus: t.http_status,
-      respContentType: t.resp_content_type,
-      requestBodySha256Hex: t.request_body_sha256,
-      responseBodySha256Hex: t.response_body_sha256,
+function signedStatement(t: TeeProofWire): Buffer {
+  const fields = {
+    nonceB64: t.nonce,
+    upstreamHost: t.upstream_host,
+    upstreamPath: t.upstream_path,
+    httpMethod: t.http_method,
+    httpStatus: t.http_status,
+    respContentType: t.resp_content_type,
+    requestBodySha256Hex: t.request_body_sha256,
+    responseBodySha256Hex: t.response_body_sha256,
+  };
+  if (t.v === 3) {
+    return buildV3Statement(fields, {
+      modelRule: t.model_rule ?? '',
+      responseModel: t.response_model ?? '',
+      textRule: t.text_rule ?? '',
+      responseTextSha256Hex: t.response_text_sha256 ?? '',
     });
+  }
+  return buildV2Statement(fields);
+}
+
+// 重建声明(用 proof 自报的字段值)→ 用绑定公钥验签;再核对收到的字节哈希 == 签名覆盖的响应体哈希。
+function verifySignatureCheck(t: TeeProofWire, responseBody: Buffer): { check: TeeCheck; sigValid: boolean } {
+  try {
+    const statement = signedStatement(t);
     const pub = createPublicKey({ key: b64(t.public_key), format: 'der', type: 'spki' });
     const sigOk = edVerify(null, statement, pub, b64(t.signature));
-    if (!sigOk) return { name: '响应签名', ok: false, detail: '验签失败:声明与签名不符(被改过)' };
+    if (!sigOk) return { sigValid: false, check: { name: '响应签名', ok: false, detail: '验签失败:声明与签名不符(被改过)' } };
     const bodyOk = sha256(responseBody).toString('hex') === t.response_body_sha256;
     if (!bodyOk) {
-      return { name: '响应签名', ok: false, detail: '签名有效但你收到的响应体哈希 ≠ 签名覆盖值(响应被改过)' };
+      return { sigValid: true, check: { name: '响应签名', ok: false, detail: '签名有效但你收到的响应体哈希 ≠ 签名覆盖值(响应被改过)' } };
     }
-    return { name: '响应签名', ok: true, detail: '声明验签通过,且你收到的响应体哈希吻合' };
+    return { sigValid: true, check: { name: '响应签名', ok: true, detail: '声明验签通过,且你收到的响应体哈希吻合' } };
   } catch (err) {
-    return { name: '响应签名', ok: false, detail: `验签异常:${(err as Error).message}` };
+    return { sigValid: false, check: { name: '响应签名', ok: false, detail: `验签异常:${(err as Error).message}` } };
   }
+}
+
+// v3:规则须是本验证器对该 host+path 认可的那条,再用同一规则从收到的响应里重算、与签名覆盖的值比对。
+// 值为空 = 飞地没覆盖这一项,不出检查项。规则不被认可 = 不核对(给一条说明,不算失败):整包哈希等其他项照常判定,
+// 只是不替网关选的规则背书 —— 否则网关换一条规则就能取一个误导性的字段。
+function answerChecks(t: TeeProofWire, responseBody: Buffer, sigValid: boolean): {
+  checks: TeeCheck[];
+  summary?: { model: string; modelVerified: boolean; textVerified: boolean };
+} {
+  if (!t.response_model && !t.response_text_sha256) return { checks: [] };
+  const summary = { model: t.response_model ?? '', modelVerified: false, textVerified: false };
+  const accepted = acceptedExtractRules(t.upstream_host, t.upstream_path);
+  const ruleOk = Boolean(accepted && t.model_rule === accepted.model && t.text_rule === accepted.text);
+  if (sigValid && !ruleOk) {
+    return {
+      summary,
+      checks: [{
+        name: '型号与回答文字',
+        ok: true,
+        detail: `未核对:签名里的提取规则不是本验证器对 ${t.upstream_host}${t.upstream_path} 认可的规则(其他检查项不受影响)`,
+      }],
+    };
+  }
+  const checks: TeeCheck[] = [];
+  const mine = extractV3(responseBody, { model: t.model_rule, text: t.text_rule }, t.resp_content_type);
+  if (t.response_model) {
+    summary.modelVerified = sigValid && mine.responseModel === t.response_model;
+    checks.push({
+      name: '型号',
+      ok: summary.modelVerified,
+      detail: !sigValid ? '声明验签未通过,型号不可信'
+        : summary.modelVerified ? `上游返回的型号 = ${t.response_model}(签名覆盖,与你收到的响应一致)`
+          : `签名覆盖的型号 ${t.response_model} ≠ 你收到的响应里的 ${mine.responseModel || '(空)'}`,
+    });
+  }
+  if (t.response_text_sha256) {
+    summary.textVerified = sigValid && mine.responseTextSha256Hex === t.response_text_sha256;
+    checks.push({
+      name: '回答文字',
+      ok: summary.textVerified,
+      detail: !sigValid ? '声明验签未通过,回答文字不可信'
+        : summary.textVerified ? '你收到的回答文字与上游原样一致(工具调用、思考内容不在这一项里)'
+          : '你收到的回答文字与签名覆盖的不一致(被改过)',
+    });
+  }
+  return { checks, summary };
 }
 
 // production 流式下发:relay 原生透传的上游 SSE 字节之后附一条流末 SSE 注释

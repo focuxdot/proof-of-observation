@@ -24,6 +24,9 @@ mod egress_boring;
 mod egress_openssl;
 mod egress_rustls_aws_lc;
 mod h2_client;
+use attest::body_decode::{self, BodyDecoder, Coding};
+use attest::extract::{Extracted, Extractor};
+use attest::statement::{build_v3_statement, path_no_query, statement_base, StatementFields, DOMAIN_V2};
 use attest::tls_profile;
 
 trait ReadWrite: Read + Write {}
@@ -36,7 +39,6 @@ fn decode_profile(head: &ReqHead) -> Option<tls_profile::TlsProfile> {
 const VMADDR_CID_ANY: u32 = 0xFFFF_FFFF;
 const PARENT_CID: u32 = 3;
 const PORT: u32 = 5005;
-const DOMAIN_V2: &str = "tee-exchange-v2";
 
 const MAX_HEAD: usize = 64 * 1024;
 const MAX_RESP: usize = 64 * 1024 * 1024;
@@ -69,18 +71,23 @@ fn upstream_response_status_missing(message: impl AsRef<str>) -> String {
     )
 }
 
+/// Errors raised after the request reached the upstream carry a code, so the parent does not
+/// replay the request through a non-attested path.
+const FAIL_CLOSED_CODES: [&str; 2] = [
+    UPSTREAM_RESPONSE_STATUS_MISSING_CODE,
+    body_decode::UNSUPPORTED_ENCODING_CODE,
+];
+
 fn error_frame_payload(error: &str) -> Value {
-    if let Some(message) = error
-        .strip_prefix(UPSTREAM_RESPONSE_STATUS_MISSING_CODE)
-        .and_then(|rest| rest.strip_prefix(": "))
-    {
-        json!({
-            "code": UPSTREAM_RESPONSE_STATUS_MISSING_CODE,
-            "message": message,
-        })
-    } else {
-        json!({ "code": "enclave", "message": error })
+    for code in FAIL_CLOSED_CODES {
+        if let Some(message) = error
+            .strip_prefix(code)
+            .and_then(|rest| rest.strip_prefix(": "))
+        {
+            return json!({ "code": code, "message": message });
+        }
     }
+    json!({ "code": "enclave", "message": error })
 }
 
 #[derive(Deserialize)]
@@ -110,6 +117,27 @@ struct ReqHead {
     tls_seed: Option<String>,
     #[serde(default)]
     tls_spec: Option<String>,
+    // 3 = sign a `tee-exchange-v3` statement: decode the response Content-Encoding, hash the
+    // decoded body and apply `extract`. Absent (older parents) = the v2 behaviour, unchanged.
+    #[serde(default)]
+    statement_version: Option<u32>,
+    #[serde(default)]
+    extract: Option<ExtractSpec>,
+}
+
+/// Extraction rules chosen by the parent for this request (grammar in extract.rs).
+#[derive(Deserialize, Default)]
+struct ExtractSpec {
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    text: Option<String>,
+}
+
+impl ReqHead {
+    fn v3(&self) -> bool {
+        self.statement_version == Some(3)
+    }
 }
 
 fn read_frame<R: Read>(r: &mut R, max: usize) -> std::io::Result<(u8, Vec<u8>)> {
@@ -139,19 +167,29 @@ fn write_frame<W: Write>(w: &mut W, t: u8, data: &[u8]) -> std::io::Result<()> {
 
 struct AttestedH2Sink<'a> {
     control: &'a mut VsockStream,
-    hasher: Sha256,
+    head: &'a ReqHead,
+    body: Option<ResponseBody>,
     content_type: String,
 }
 
 impl h2_client::H2ResponseSink for AttestedH2Sink<'_> {
     fn on_head(&mut self, status: u16, headers: &[(String, String)]) -> Result<(), String> {
-        let mut response_headers = serde_json::Map::new();
+        let mut content_encoding: Option<String> = None;
         for (name, value) in headers {
             if name.eq_ignore_ascii_case("content-type") {
                 self.content_type = value.clone();
+            } else if name.eq_ignore_ascii_case("content-encoding") {
+                content_encoding = Some(value.clone());
             }
-            response_headers.insert(name.clone(), Value::String(value.clone()));
         }
+        let coding = response_coding(self.head, content_encoding.as_deref())?;
+        let mut response_headers = serde_json::Map::new();
+        for (name, value) in headers {
+            if forwarded_header(name, coding.is_some()) {
+                response_headers.insert(name.clone(), Value::String(value.clone()));
+            }
+        }
+        self.body = Some(ResponseBody::new(self.head, coding, &self.content_type));
         write_frame(
             self.control,
             RESP_HEAD,
@@ -163,8 +201,14 @@ impl h2_client::H2ResponseSink for AttestedH2Sink<'_> {
     }
 
     fn on_chunk(&mut self, chunk: &[u8]) -> Result<(), String> {
-        self.hasher.update(chunk);
-        write_frame(self.control, RESP_CHUNK, chunk).map_err(|e| format!("写 h2 RESP_CHUNK: {e}"))
+        let control = &mut *self.control;
+        let body = self
+            .body
+            .as_mut()
+            .ok_or_else(|| "h2 响应体先于响应头".to_string())?;
+        body.feed(chunk, &mut |bytes| {
+            write_frame(control, RESP_CHUNK, bytes).map_err(|e| format!("写 h2 RESP_CHUNK: {e}"))
+        })
     }
 }
 
@@ -187,41 +231,105 @@ fn no_crlf(s: &str) -> bool {
     !s.bytes().any(|b| b == b'\r' || b == b'\n')
 }
 
-fn path_no_query(p: &str) -> &str {
-    match p.find('?') {
-        Some(i) => &p[..i],
-        None => p,
+/// What the enclave does with the upstream response body: decode it (v3, when the upstream
+/// used a Content-Encoding), hash and extract over the decoded bytes, and forward those.
+/// For v2 the bytes pass through untouched and only the hash runs, as before.
+struct ResponseBody {
+    decoder: Option<BodyDecoder>,
+    extractor: Option<Extractor>,
+    hasher: Sha256,
+    encoded_seen: bool,
+    decoded_total: usize,
+}
+
+impl ResponseBody {
+    fn new(head: &ReqHead, coding: Option<Coding>, content_type: &str) -> ResponseBody {
+        let v3 = head.v3();
+        let rules = head.extract.as_ref();
+        ResponseBody {
+            decoder: if v3 { coding.map(BodyDecoder::new) } else { None },
+            extractor: v3.then(|| {
+                Extractor::new(
+                    rules.and_then(|r| r.model.as_deref()),
+                    rules.and_then(|r| r.text.as_deref()),
+                    content_type,
+                )
+            }),
+            hasher: Sha256::new(),
+            encoded_seen: false,
+            decoded_total: 0,
+        }
+    }
+
+    fn observe(
+        &mut self,
+        bytes: &[u8],
+        emit: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        self.decoded_total += bytes.len();
+        if self.decoded_total > MAX_RESP {
+            return Err("解码后响应体超过上限".into());
+        }
+        self.hasher.update(bytes);
+        if let Some(x) = self.extractor.as_mut() {
+            x.push(bytes);
+        }
+        emit(bytes)
+    }
+
+    fn feed(
+        &mut self,
+        encoded: &[u8],
+        emit: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if !encoded.is_empty() {
+            self.encoded_seen = true;
+        }
+        match self.decoder.as_mut() {
+            None => self.observe(encoded, emit),
+            Some(d) => {
+                let out = d.push(encoded, MAX_RESP - self.decoded_total)?;
+                self.observe(&out, emit)
+            }
+        }
+    }
+
+    /// Returns the response hash (hex) and, for v3, the extraction results.
+    fn finish(
+        mut self,
+        emit: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+    ) -> Result<(String, Option<Extracted>), String> {
+        if let Some(d) = self.decoder.take() {
+            // An empty body (HEAD, 204, 304) carries a coding header but no coded stream.
+            if self.encoded_seen {
+                let tail = d.finish(MAX_RESP - self.decoded_total)?;
+                self.observe(&tail, emit)?;
+            }
+        }
+        Ok((
+            hex(&self.hasher.finalize()),
+            self.extractor.map(Extractor::finish),
+        ))
     }
 }
-#[allow(clippy::too_many_arguments)]
-fn build_v2_statement(
-    nonce_b64: &str,
-    upstream_host: &str,
-    upstream_path: &str,
-    http_method: &str,
-    http_status: u16,
-    resp_content_type: &str,
-    request_body_sha256_hex: &str,
-    response_body_sha256_hex: &str,
-) -> Vec<u8> {
-    let mut out = String::new();
-    out.push_str(DOMAIN_V2);
-    out.push('\n');
-    out.push_str(&format!("nonce={}\n", nonce_b64));
-    out.push_str(&format!("upstream-host={}\n", upstream_host.to_lowercase()));
-    out.push_str(&format!("upstream-path={}\n", path_no_query(upstream_path)));
-    out.push_str(&format!("http-method={}\n", http_method.to_uppercase()));
-    out.push_str(&format!("http-status={}\n", http_status));
-    out.push_str(&format!("resp-content-type={}\n", resp_content_type));
-    out.push_str(&format!(
-        "request-body-sha256={}\n",
-        request_body_sha256_hex
-    ));
-    out.push_str(&format!(
-        "response-body-sha256={}\n",
-        response_body_sha256_hex
-    ));
-    out.into_bytes()
+
+/// Response headers forwarded to the parent: once the enclave has decoded the body, the coding
+/// and the coded length no longer describe the forwarded bytes.
+fn forwarded_header(name: &str, decoded: bool) -> bool {
+    !(decoded
+        && (name.eq_ignore_ascii_case("content-encoding")
+            || name.eq_ignore_ascii_case("content-length")))
+}
+
+/// The coding the enclave will decode, or None (v2, or no coding).
+fn response_coding(head: &ReqHead, content_encoding: Option<&str>) -> Result<Option<Coding>, String> {
+    if !head.v3() {
+        return Ok(None);
+    }
+    body_decode::parse_content_encoding(content_encoding)
 }
 
 /// Validate the caller-provided ordered header template: each item must be exactly
@@ -562,30 +670,35 @@ fn write_attested_trailer(
     content_type: &str,
     req_body_hex: &str,
     resp_body_hex: &str,
+    extracted: Option<&Extracted>,
 ) -> Result<(), String> {
     if !no_crlf(content_type) {
         return Err("上游 content-type 含非法 CR/LF".into());
     }
     let norm_host = head.upstream.host.to_lowercase();
     let norm_path = path_no_query(&head.upstream.path).to_string();
-    let statement = build_v2_statement(
-        &head.nonce,
-        &norm_host,
-        &norm_path,
-        norm_method,
-        status,
-        content_type,
-        req_body_hex,
-        resp_body_hex,
-    );
+    let fields = StatementFields {
+        nonce_b64: &head.nonce,
+        upstream_host: &norm_host,
+        upstream_path: &norm_path,
+        http_method: norm_method,
+        http_status: status,
+        resp_content_type: content_type,
+        request_body_sha256_hex: req_body_hex,
+        response_body_sha256_hex: resp_body_hex,
+    };
+    let statement = match extracted {
+        Some(x) => build_v3_statement(&fields, x),
+        None => statement_base(DOMAIN_V2, &fields).into_bytes(),
+    };
     let sig = sk.sign(&statement).to_bytes();
     let t_nsm = Instant::now();
     let doc = attest(nsm_fd, nsm_lock, spki, nonce_bytes)?;
     m.nsm_ns_total
         .fetch_add(t_nsm.elapsed().as_nanos() as u64, Ordering::Relaxed);
     m.nsm_calls.fetch_add(1, Ordering::Relaxed);
-    let trailer = json!({
-        "v": 2,
+    let mut trailer = json!({
+        "v": if extracted.is_some() { 3 } else { 2 },
         "alg": "ed25519",
         "public_key": B64.encode(spki),
         "nonce": head.nonce,
@@ -599,6 +712,12 @@ fn write_attested_trailer(
         "signature": B64.encode(sig),
         "attestation": B64.encode(&doc),
     });
+    if let Some(x) = extracted {
+        trailer["model_rule"] = json!(x.model_rule);
+        trailer["response_model"] = json!(x.response_model);
+        trailer["text_rule"] = json!(x.text_rule);
+        trailer["response_text_sha256"] = json!(x.response_text_sha256);
+    }
     write_frame(s, RESP_TRAILER, trailer.to_string().as_bytes())
         .map_err(|e| format!("写 RESP_TRAILER: {e}"))
 }
@@ -684,10 +803,11 @@ fn handle(
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect()
         });
-        let (response, resp_body_hex, content_type) = {
+        let (response, resp_body_hex, extracted, content_type) = {
             let mut sink = AttestedH2Sink {
                 control: s,
-                hasher: Sha256::new(),
+                head: &head,
+                body: None,
                 content_type: String::new(),
             };
             let response = h2_client::execute(
@@ -702,8 +822,16 @@ fn handle(
                 MAX_RESP,
                 &mut sink,
             )?;
-            let resp_body_hex = hex(&sink.hasher.finalize());
-            (response, resp_body_hex, sink.content_type)
+            let body_state = sink
+                .body
+                .take()
+                .unwrap_or_else(|| ResponseBody::new(&head, None, &sink.content_type));
+            let control = &mut *sink.control;
+            let (resp_body_hex, extracted) = body_state.finish(&mut |bytes| {
+                write_frame(control, RESP_CHUNK, bytes)
+                    .map_err(|e| format!("写 h2 RESP_CHUNK: {e}"))
+            })?;
+            (response, resp_body_hex, extracted, sink.content_type)
         };
         m.resp_bytes_total
             .fetch_add(response.body_bytes as u64, Ordering::Relaxed);
@@ -721,6 +849,7 @@ fn handle(
             &content_type,
             &req_body_hex,
             &resp_body_hex,
+            extracted.as_ref(),
         )?;
         return Ok(());
     }
@@ -799,35 +928,47 @@ fn handle(
         read_until_headers(&mut *tls).map_err(upstream_response_status_missing)?;
     let h = parse_headers(&head_bytes).map_err(upstream_response_status_missing)?;
 
+    let content_type = h.content_type.clone().unwrap_or_default();
+    let coding = response_coding(
+        &head,
+        h.headers.get("content-encoding").map(String::as_str),
+    )?;
+    let forwarded: BTreeMap<&String, &String> = h
+        .headers
+        .iter()
+        .filter(|(name, _)| forwarded_header(name, coding.is_some()))
+        .collect();
     write_frame(
         s,
         RESP_HEAD,
-        json!({ "status": h.status, "headers": h.headers })
+        json!({ "status": h.status, "headers": forwarded })
             .to_string()
             .as_bytes(),
     )
     .map_err(|e| format!("写 RESP_HEAD: {}", e))?;
 
-    let mut hasher = Sha256::new();
+    let mut response_body = ResponseBody::new(&head, coding, &content_type);
     let mut streamed = 0usize;
-    {
-        let mut sink = |bytes: &[u8]| -> Result<(), String> {
-            hasher.update(bytes);
-            streamed += bytes.len();
+    let (resp_body_hex, extracted) = {
+        let mut emit = |bytes: &[u8]| -> Result<(), String> {
             write_frame(s, RESP_CHUNK, bytes).map_err(|e| format!("写 RESP_CHUNK: {}", e))
         };
-        if h.chunked {
-            stream_chunked(leftover, &mut *tls, &mut sink)?;
-        } else {
-            stream_plain(leftover, &mut *tls, h.content_length, &mut sink)?;
+        {
+            let mut sink = |bytes: &[u8]| -> Result<(), String> {
+                streamed += bytes.len();
+                response_body.feed(bytes, &mut emit)
+            };
+            if h.chunked {
+                stream_chunked(leftover, &mut *tls, &mut sink)?;
+            } else {
+                stream_plain(leftover, &mut *tls, h.content_length, &mut sink)?;
+            }
         }
-    }
-    let d_body = hasher.finalize();
+        response_body.finish(&mut emit)?
+    };
     m.resp_bytes_total
         .fetch_add(streamed as u64, Ordering::Relaxed);
 
-    let resp_body_hex = hex(&d_body);
-    let content_type = h.content_type.as_deref().unwrap_or("");
     write_attested_trailer(
         s,
         sk,
@@ -839,9 +980,10 @@ fn handle(
         &nonce_bytes,
         &norm_method,
         h.status,
-        content_type,
+        &content_type,
         &req_body_hex,
         &resp_body_hex,
+        extracted.as_ref(),
     )
 }
 
@@ -1133,87 +1275,6 @@ mod response_stream_tests {
         .expect("close-delimited body can end at EOF");
 
         assert_eq!(out, b"abcdef");
-    }
-}
-
-#[cfg(test)]
-mod golden {
-    use super::{build_v2_statement, hex};
-    use base64::{engine::general_purpose::STANDARD as B64, Engine};
-    use serde::Deserialize;
-    use sha2::{Digest, Sha256};
-
-    #[derive(Deserialize)]
-    struct ExpectedV2 {
-        statement: String,
-        statement_hex: String,
-        request_body_sha256: String,
-        response_body_sha256: String,
-    }
-    #[derive(Deserialize)]
-    struct CaseV2 {
-        name: String,
-        nonce_b64: String,
-        upstream_host: String,
-        upstream_path: String,
-        http_method: String,
-        http_status: u16,
-        resp_content_type: String,
-        request_body_b64: String,
-        response_body_b64: String,
-        expected: ExpectedV2,
-    }
-    #[derive(Deserialize)]
-    struct Fixture {
-        cases_v2: Vec<CaseV2>,
-    }
-
-    #[test]
-    fn rust_v2_statement_matches_frozen_vectors() {
-        let fx: Fixture =
-            serde_json::from_str(include_str!("../signing-vectors.json")).expect("parse fixture");
-        assert!(!fx.cases_v2.is_empty(), "cases_v2 为空");
-        for c in &fx.cases_v2 {
-            let req_body = B64.decode(c.request_body_b64.as_bytes()).expect("req b64");
-            let resp_body = B64
-                .decode(c.response_body_b64.as_bytes())
-                .expect("resp b64");
-            let req_hex = hex(&Sha256::digest(&req_body));
-            let resp_hex = hex(&Sha256::digest(&resp_body));
-            assert_eq!(
-                req_hex, c.expected.request_body_sha256,
-                "req hash [{}]",
-                c.name
-            );
-            assert_eq!(
-                resp_hex, c.expected.response_body_sha256,
-                "resp hash [{}]",
-                c.name
-            );
-
-            let stmt = build_v2_statement(
-                &c.nonce_b64,
-                &c.upstream_host,
-                &c.upstream_path,
-                &c.http_method,
-                c.http_status,
-                &c.resp_content_type,
-                &req_hex,
-                &resp_hex,
-            );
-            assert_eq!(
-                String::from_utf8(stmt.clone()).unwrap(),
-                c.expected.statement,
-                "v2 statement [{}]",
-                c.name
-            );
-            assert_eq!(
-                hex(&stmt),
-                c.expected.statement_hex,
-                "v2 statement hex [{}]",
-                c.name
-            );
-        }
     }
 }
 

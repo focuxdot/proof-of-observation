@@ -2,8 +2,9 @@
 
 The measured AWS Nitro enclave that performs **attested observation**: it terminates the
 upstream TLS connection *inside* the enclave,
-streams and hashes the response, and signs an observation over a `tee-exchange-v2`
-field-decomposition statement (Ed25519). The signing key is generated at boot and **never
+streams and hashes the response, and signs an observation over a `tee-exchange-v2` / `tee-exchange-v3`
+field-decomposition statement (Ed25519). For v3 it also decodes the response `Content-Encoding` and applies the
+per-request extraction rules for the model and the answer text. The signing key is generated at boot and **never
 leaves the enclave**; an NSM attestation binds the signing public key + PCR0 to the AWS
 Nitro root.
 
@@ -15,7 +16,7 @@ measures, so it is meant to stay small and to change rarely.
 Compiled into `/attest` and measured by PCR0:
 
 - `Cargo.toml`, `Cargo.lock`, `Dockerfile`
-- `src/{main.rs, lib.rs, tls_profile.rs, h2_client.rs, egress_boring.rs, egress_openssl.rs, egress_rustls_aws_lc.rs}`
+- `src/{main.rs, lib.rs, statement.rs, body_decode.rs, extract.rs, tls_profile.rs, h2_client.rs, egress_boring.rs, egress_openssl.rs, egress_rustls_aws_lc.rs}`
 - `src/ca-bundle.pem`
 - `vendor/btls-sys/**` — `btls-sys` 0.5.6 with BoringSSL's ML-DSA signature algorithms registered (see `vendor/btls-sys/WOKEY-PATCH.md`)
 

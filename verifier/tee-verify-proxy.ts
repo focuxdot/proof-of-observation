@@ -5,7 +5,7 @@
 // 把你的 LLM 客户端 baseURL 改指向本代理(http://127.0.0.1:8788),其余照常调用。代理对每次请求:
 //   ① 原样转发到真实上游(relay),逐字节回传给你的客户端 —— 流式不破(holdback 只压住流末)。
 //      不注入任何头:nonce 由 relay 端生成、随 proof 回(客户端不提供 —— 见 docs/TEE.md §5)。
-//   ② 流末剥 proof,再以签名哈希为闸剥记录边界 keepalive,还原上游原文走 v2 response-only 验证:
+//   ② 流末剥 proof,再以签名哈希为闸剥记录边界 keepalive,还原上游原文走 response-only 验证(v2/v3):
 //      attestation 链 + PCR0 + 公钥绑定 + nonce 绑定 + 声明验签;并**读出签名覆盖的 upstream_host/path**。
 //   ③ 默认 fail-open:无论判定都把响应交给客户端,但把判定**大声打到本代理日志**(持续抽查/威慑)。
 //      `--enforce`:fail-closed —— 整段缓冲、验过才放行;有 proof 但验不过回 502(牺牲流式,换强阻断)。
@@ -218,7 +218,7 @@ function runCli(): void {
       const tag = `${ctx.method} ${ctx.path}`;
       if (!ctx.attested) { console.log(`·  ${tag} —— 未自证(无 proof:非流式 / transform / 降级直连)`); return; }
       if (!v) { console.log(`?  ${tag} —— 有 proof 但无法解析验证`); return; }
-      console.log(`${v.ok ? '✅' : '❌'} ${tag} —— ${v.ok ? '真飞地 · 未篡改' : '校验失败'}  [host ${v.provenance.upstreamHost}]`);
+      console.log(`${v.ok ? '✅' : v.answerOk ? '⚠️' : '❌'} ${tag} —— ${v.ok ? '真飞地 · 未篡改' : v.answerOk ? '型号与回答文字已验证 · 整包被中转改过' : '校验失败'}  [host ${v.provenance.upstreamHost}]`);
       if (!v.ok) for (const c of v.checks) if (!c.ok) console.log(`     ❌ ${c.name}: ${c.detail}`);
     },
   });

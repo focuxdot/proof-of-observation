@@ -14,10 +14,11 @@ import {
   TEE_PROOF_COMMENT,
   TEE_PROOF_EVENT,
   WOKEY_SSE_TRANSPORT_KEEPALIVE_V1,
+  ACCEPTED_EXTRACT_RULES,
   type TeeProofWire,
   type AttestationVerifier,
 } from './tee-verify-core.ts';
-import { computeV2SigningMaterial } from './signing.ts';
+import { buildV3Statement, computeV2SigningMaterial, extractV3, sha256 } from './signing.ts';
 
 const NONCE = Buffer.from('a-fresh-16b-nonce').toString('base64');
 const PCR0 = 'aeb9e595deadbeef';
@@ -617,3 +618,124 @@ function formatProofTailCapture(params: {
   const end = Buffer.from(`\n--${params.boundary}--`, 'utf8');
   return Buffer.concat([params.rawBody, proofPart, proofBody, end]);
 }
+
+// v3:飞地对上游原样(解开压缩后)的字节哈希、按规则提取;用户收到的可能是网关改过 ID 的版本。
+const CLAUDE_HOST = 'api.anthropic.com';
+const CLAUDE_RULES = ACCEPTED_EXTRACT_RULES[CLAUDE_HOST]!['/v1/messages']!;
+const sseEvent = (obj: unknown) => `event: x\ndata: ${JSON.stringify(obj)}\n\n`;
+const claudeStream = (id: string, model: string, text: string[]) => Buffer.from(
+  sseEvent({ type: 'message_start', message: { id, model } })
+    + text.map((t) => sseEvent({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: t } })).join('')
+    + sseEvent({ type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: `toolu_${id}`, name: 'Bash', input: {} } }),
+  'utf8',
+);
+
+function makeSignedV3(upstreamBody: Buffer, rules: { model?: string; text?: string } = CLAUDE_RULES) {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const pubB64 = publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+  const x = extractV3(upstreamBody, rules, 'text/event-stream');
+  const fields = {
+    nonceB64: NONCE,
+    upstreamHost: CLAUDE_HOST,
+    upstreamPath: '/v1/messages',
+    httpMethod: 'POST',
+    httpStatus: 200,
+    respContentType: 'text/event-stream',
+    requestBodySha256Hex: sha256(REQUEST_BODY).toString('hex'),
+    responseBodySha256Hex: sha256(upstreamBody).toString('hex'),
+  };
+  const signature = edSign(null, buildV3Statement(fields, x), privateKey).toString('base64');
+  const proof: TeeProofWire = {
+    v: 3,
+    alg: 'ed25519',
+    public_key: pubB64,
+    nonce: NONCE,
+    upstream_host: CLAUDE_HOST,
+    upstream_path: '/v1/messages',
+    http_method: 'POST',
+    http_status: 200,
+    resp_content_type: 'text/event-stream',
+    request_body_sha256: fields.requestBodySha256Hex,
+    response_body_sha256: fields.responseBodySha256Hex,
+    signature,
+    attestation: 'AA==',
+    pcr0: PCR0,
+    model_rule: x.modelRule,
+    response_model: x.responseModel,
+    text_rule: x.textRule,
+    response_text_sha256: x.responseTextSha256Hex,
+  };
+  return { proof, pubB64 };
+}
+
+describe('verifyTeeExchange v3 (model and answer text)', () => {
+  const upstream = claudeStream('msg_01UPSTREAM', 'claude-opus-5-6', ['Hel', 'lo']);
+  const verify = (proof: TeeProofWire, pubB64: string, responseBody: Buffer) => verifyTeeExchange(
+    { expectedPcr0: PCR0, responseBody, proof },
+    { verifyAttestationDoc: stubAtt({ publicKey: pubB64 }) },
+  );
+
+  it('verifies everything when the client got the upstream bytes', () => {
+    const { proof, pubB64 } = makeSignedV3(upstream);
+    const r = verify(proof, pubB64, upstream);
+    expect(r.ok, JSON.stringify(r.checks)).toBe(true);
+    expect(r.answerOk).toBe(true);
+    expect(r.answer).toEqual({ model: 'claude-opus-5-6', modelVerified: true, textVerified: true });
+  });
+
+  it('still verifies model and text when the gateway replaced the IDs', () => {
+    const { proof, pubB64 } = makeSignedV3(upstream);
+    const delivered = claudeStream('msg_01GATEWAY0', 'claude-opus-5-6', ['Hel', 'lo']);
+    const r = verify(proof, pubB64, delivered);
+    expect(r.ok).toBe(false);
+    expect(r.checks.find((c) => c.name === '响应签名')?.ok).toBe(false);
+    expect(r.checks.find((c) => c.name === '型号')?.ok).toBe(true);
+    expect(r.checks.find((c) => c.name === '回答文字')?.ok).toBe(true);
+    expect(r.answerOk).toBe(true);
+  });
+
+  it('catches changed answer text', () => {
+    const { proof, pubB64 } = makeSignedV3(upstream);
+    const r = verify(proof, pubB64, claudeStream('msg_01GATEWAY0', 'claude-opus-5-6', ['Hel', 'p']));
+    expect(r.checks.find((c) => c.name === '回答文字')?.ok).toBe(false);
+    expect(r.answerOk).toBe(false);
+  });
+
+  it('catches a changed model', () => {
+    const { proof, pubB64 } = makeSignedV3(upstream);
+    const r = verify(proof, pubB64, claudeStream('msg_01GATEWAY0', 'claude-haiku-5-5', ['Hel', 'lo']));
+    expect(r.checks.find((c) => c.name === '型号')?.ok).toBe(false);
+    expect(r.answerOk).toBe(false);
+  });
+
+  it('does not vouch for a rule it does not accept, without failing the rest', () => {
+    const { proof, pubB64 } = makeSignedV3(upstream, { model: CLAUDE_RULES.model, text: '[/type=content_block_start]/content_block/name' });
+    const untouched = verify(proof, pubB64, upstream);
+    expect(untouched.ok, JSON.stringify(untouched.checks)).toBe(true);
+    expect(untouched.checks.some((c) => c.name === '型号' || c.name === '回答文字')).toBe(false);
+    expect(untouched.checks.find((c) => c.name === '型号与回答文字')?.detail).toMatch(/未核对/);
+    expect(untouched.answerOk).toBe(false);
+    expect(untouched.answer).toEqual({ model: 'claude-opus-5-6', modelVerified: false, textVerified: false });
+    // With the IDs replaced nothing vouches for the answer any more.
+    const delivered = verify(proof, pubB64, claudeStream('msg_01GATEWAY0', 'claude-opus-5-6', ['Hel', 'lo']));
+    expect(delivered.ok).toBe(false);
+    expect(delivered.answerOk).toBe(false);
+  });
+
+  it('fails model and text once the signed values are edited', () => {
+    const { proof, pubB64 } = makeSignedV3(upstream);
+    const r = verify({ ...proof, response_model: 'claude-haiku-5-5' }, pubB64, upstream);
+    expect(r.checks.find((c) => c.name === '响应签名')?.ok).toBe(false);
+    expect(r.checks.find((c) => c.name === '型号')?.ok).toBe(false);
+    expect(r.answerOk).toBe(false);
+  });
+
+  it('adds no model or text check when the enclave covered neither', () => {
+    const { proof, pubB64 } = makeSignedV3(upstream, {});
+    const r = verify(proof, pubB64, upstream);
+    expect(r.ok, JSON.stringify(r.checks)).toBe(true);
+    expect(r.checks.some((c) => c.name === '型号' || c.name === '回答文字')).toBe(false);
+    expect(r.answerOk).toBe(false);
+    expect(r.answer).toBeUndefined();
+  });
+});

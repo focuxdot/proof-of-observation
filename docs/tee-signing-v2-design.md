@@ -121,7 +121,7 @@ response-body-sha256=<hex>\n
 | 答案未篡改 | `H(我收到的字节) == response_body_sha256` |
 | 真飞地 + 审计镜像 | attestation 链到 AWS 根 + `PCR0 == 审计值` + `public_key == attestation 背书` |
 | 新鲜 | `nonce == attestation.nonce` + **证书有效期**(过期 → 软提示,真实性不受影响) |
-| (展示) model | 从**已验真的响应体**解析(host 验真 + 响应完整 → 响应自报 model 即权威),**无需单独签** |
+| (展示) model | v2:从**已验真的响应体**解析(host 验真 + 响应完整 → 响应自报 model 才权威)。v3:单独签(§12) |
 
 步骤:重组 §4 字节块 → `Ed25519.verify(public_key, 块, signature)` → 再做上表各项。**全程不需要 relay 的 headers、不需要猜 path、不需要 preimage。**
 
@@ -165,3 +165,31 @@ response-body-sha256=<hex>\n
 - **② 建议先 preimage、v2 缓做** → **取代**:preimage 是给"monolithic 哈希"打的补丁;字段分解后**原生**就把 host/prompt 暴露成可独立验证的字段,且**彻底甩掉 header 规范化的脆性**,这是 preimage 给不了的结构性收益。preimage 不再需要。
 
 仍然有效、已并入上文的告诫:规范化只剩声明布局(§4,对齐面已大缩)、`http_status` 偏 future-proof、model 走 UI 派生(best-effort)。
+
+---
+
+## 12. v3:型号与回答文字(`tee-exchange-v3`)
+
+规范文本见 [`proof-of-observation-protocol-v1.md`](proof-of-observation-protocol-v1.md) §5.5 / §8.7。
+
+**为什么要 v3。** v2 里型号靠「响应完整」间接成立。中转一旦改过响应的其他部分(例如把消息 ID 换掉),整包哈希就对不上,
+型号和回答文字也跟着无法证明。按 §0 的原则,「型号是不是我要的」「回答有没有被改」是用户分别判断的两件事,应各签一个字段。
+
+**怎么签。** 声明在 v2 的 9 行后加 4 行:`model-rule`、`response-model`、`text-rule`、`response-text-sha256`。
+
+- **规则由中转每请求传入,飞地不认识任何厂商格式。** 飞地做的是通用处理:SSE 分帧、按 JSON Pointer 取值、等值过滤、
+  「取第一个值」和「拼接后哈希」两种用法。
+- **规则原文签进声明。** 规则决定用户看到的结论,不签的话中转可以换一条规则、取一个误导性的字段。验证器按签名覆盖的
+  host + path 查自己的认可表,规则逐字相同才算验过。
+- **只签用户最关心的两项。** 型号,和回答文字(Anthropic 的 `text_delta`)。工具调用会被中转改写 ID、参数或名字,
+  思考内容和用量也不签;整包的 `response-body-sha256` 保留。
+- **响应体按解开 `Content-Encoding` 后的内容算。** 用户收到的就是解开后的内容,所以这仍是「用户收到的字节」;中转因此
+  可以照真实客户端那样请求压缩响应。飞地支持 HTTP 的四种编码,解码内存有上限(zstd 窗口 ≤ 8 MiB,不收大窗口 brotli)。
+- **只读流式响应。** 非流式 JSON 要缓冲整段才能取值,违背「边读边哈希、不缓冲整段」,所以非 SSE 的两项结果留空。
+- **请求体哈希不变**(仍是发往上游的字节)。
+
+**失败语义。** 规则不合语法 = 当作没有;以 `{` 开头的事件解析失败或超过 1 MiB = 两项结果都留空;型号不是 1-128 字节可见
+ASCII = 型号留空。留空表示「没覆盖」,验证器不会把它当成被改过。
+
+**对齐。** 飞地 `enclave/src/extract.rs` / `statement.rs`、`verifier/signing.ts` `extractV3`、`docs/tee-verify.html` 三处
+逐字节一致,由 `signing-vectors.json` 的 `cases_v3` 锁定。

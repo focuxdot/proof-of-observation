@@ -1,8 +1,8 @@
 # Proof-of-Observation Protocol, Version 1
 
 Status: **Draft Standard**
-Signing domain: `tee-exchange-v2`
-Wire version: `2`
+Signing domains: `tee-exchange-v2`, `tee-exchange-v3` (§5.5)
+Wire versions: `2`, `3`
 
 ## Abstract
 
@@ -104,7 +104,8 @@ threat model in full.
 | User concern | Mechanism |
 |---|---|
 | The response is the upstream's verbatim output, unaltered | `response-body-sha256` |
-| It was sent to the named **upstream endpoint**, for the model I asked for | `upstream-host` + `upstream-path` (signed) + model echoed in the verified response body |
+| It was sent to the named **upstream endpoint**, for the model I asked for | `upstream-host` + `upstream-path` (signed) + model echoed in the verified response body; v3: `response-model` (§5.5) |
+| (v3) The answer text is the upstream's text, even if other parts of the response were changed | `response-text-sha256` (§5.5) |
 | The response answers **my** request, unmodified | `request-body-sha256` |
 | It is fresh, not a replayed old response | `nonce` bound into Evidence + short-lived attestation certificate |
 | (Not provided) Confidentiality of prompt/response | Out of scope; the proof carries digests only |
@@ -113,7 +114,7 @@ threat model in full.
 
 ### 5.1 Canonical byte layout
 
-The Exchange Statement is a UTF-8 octet string of exactly nine lines, each line —
+The `tee-exchange-v2` Exchange Statement is a UTF-8 octet string of exactly nine lines (v3 adds four, §5.5), each line —
 **including the first (domain) line and the last** — terminated by a single LF
 (`0x0A`). There is no other whitespace, no CR, and no trailing octet after the
 final LF.
@@ -186,7 +187,7 @@ those exact octets.
   LF (`0x0A`). An Attester MUST reject an inbound request or upstream response
   whose to-be-signed fields contain CR or LF, and MUST NOT emit a Statement for
   it. (This is what makes the LF-delimited layout unambiguous.)
-- A Verifier MUST treat any Statement that does not parse as exactly nine
+- A Verifier MUST treat any v2 Statement that does not parse as exactly nine
   LF-terminated lines in the order of §5.1 as a verification failure.
 
 > Note: in a future major version the canonical layout MAY be replaced by a
@@ -209,6 +210,74 @@ A v1 Statement MUST NOT include, and a Verifier MUST NOT expect:
   signed.
 
 §8.3 states the residual risk these exclusions accept.
+
+### 5.5 Version 3: model and answer text (Normative)
+
+A v3 Statement lets a Verifier check the model and the answer text even when a relay
+changed other parts of the response (for example identifiers), which makes
+`response-body-sha256` unusable for that response.
+
+**Layout.** The domain is `tee-exchange-v3`. The first nine lines are the §5.1 lines
+with that domain; four lines follow, each LF-terminated:
+
+```
+model-rule=<rule or empty>\n
+response-model=<model or empty>\n
+text-rule=<rule or empty>\n
+response-text-sha256=<hexdigest or empty>\n
+```
+
+A Verifier MUST treat a v3 Statement that does not parse as exactly thirteen
+LF-terminated lines in this order as a verification failure.
+
+**Response body.** In v3 the Attester decodes the upstream `Content-Encoding`
+(`gzip`, `deflate` as zlib, `br`, `zstd`; `identity` or absent = none) and
+`response-body-sha256` is the SHA-256 of the **decoded** body — the octets the
+user receives. Any other coding, or a list of codings, fails the exchange. The
+Attester forwards the decoded octets and does not forward `Content-Encoding` or
+`Content-Length`, and forwards decoded octets as soon as they are decoded (a
+streamed response is not held back). Decoder memory is bounded: a zstd window
+above 8 MiB (RFC 9659) and large-window brotli are rejected.
+
+**Rules.** The relay supplies at most one model rule and one text rule per
+request. The Attester applies them to the decoded body and signs each rule
+verbatim next to its result, so the Verifier can see which rule produced a value.
+
+```
+rule      = *condition pointer           ; every octet %x21-7E, at most 256 octets
+condition = "[" pointer "=" literal "]"
+pointer   = 1*( "/" token )              ; RFC 6901 JSON Pointer without "[", "]", "="
+literal   = 1*( %x21-7E except "[" and "]" )
+```
+
+A rule matches an event whose JSON payload holds, at every condition pointer, a
+string equal to the condition's literal; the matched value is the string at
+`pointer`. Pointer tokens unescape `~1` then `~0`; array indices are decimal
+without leading zeros. A rule that does not follow the grammar is treated as
+absent and signed as the empty string.
+
+**Extraction.** Only a body whose `Content-Type` media type is `text/event-stream`
+is read:
+
+- Lines end at LF; one CR immediately before the LF is removed. The `data` field
+  values of one event are joined with LF; an empty line ends the event; comment
+  lines (`:`) and other fields are ignored; an event still open when the body ends
+  is dropped (WHATWG server-sent events).
+- A payload whose first octet is not `{` is skipped. A payload starting with `{`
+  MUST be valid UTF-8 JSON (RFC 8259) with no unpaired surrogate escape, no number
+  outside the finite IEEE 754 double range (an underflow to zero is accepted), and
+  at most 127 levels of nested objects and arrays (the outermost object is level
+  1); no line or event may exceed 1 MiB. Otherwise extraction fails and both
+  results are empty.
+- `response-model` is the first value the model rule matches. It MUST be 1-128
+  octets of `%x21-7E`, otherwise it is empty.
+- `response-text-sha256` is the SHA-256 of the UTF-8 concatenation of every value
+  the text rule matches, in order (no match = the digest of the empty string). It
+  is empty when there is no text rule.
+
+When the body is not `text/event-stream`, or there is no rule, the rule lines are
+signed as supplied and both results are empty. Every v3 value is CR/LF-free by
+construction.
 
 ## 6. Attestation Evidence
 
@@ -342,8 +411,11 @@ response stream) as a JSON object:
 }
 ```
 
-- `v` MUST be `2` for this version. A Verifier MUST reject envelopes whose `v` it
-  does not implement.
+- `v` is `2` for a `tee-exchange-v2` Statement and `3` for `tee-exchange-v3`. A
+  Verifier MUST reject envelopes whose `v` it does not implement.
+- A v3 envelope additionally carries `model_rule`, `response_model`, `text_rule`
+  and `response_text_sha256` (each possibly empty) as reconstruction inputs for the
+  §5.5 lines.
 - The fields `nonce`, `upstream_host`, `upstream_path`, `http_method`,
   `http_status`, `resp_content_type`, `request_body_sha256`,
   `response_body_sha256` are the **reconstruction inputs** for the §5 Statement,
@@ -377,6 +449,9 @@ be displayed to the user.
    `response-body-sha256`.
 
 Either mismatch → **fail** (the proof does not correspond to this exchange).
+For v3, `response-body-sha256` covers the decoded body (§5.5). A relay that changes
+the response (for example identifiers) makes step 4 fail; §8.7 can still verify the
+model and the answer text.
 
 For a Wokey SSE capture, an untrusted relay MAY insert one or more exact
 transport-only records before the first upstream response octet or between
@@ -419,14 +494,32 @@ hash gate fails closed rather than accepting altered response bytes.
 
 ### 8.6 Model attribution (informative)
 
-The model that produced the response is read from the **already-verified**
-response body (host+path are signed and the response is integrity-bound, so the
-response's self-reported model is authoritative). It is therefore NOT a separate
-signed field.
+For v2, the model is read from the **already-verified** response body (host+path
+are signed and the response is integrity-bound, so the response's self-reported
+model is authoritative only when §8.2 step 4 passes). v3 signs it explicitly
+(§5.5, §8.7).
+
+### 8.7 Verify the v3 model and answer text
+
+For a v3 proof, after §8.1:
+
+10. The Verifier MUST hold its own table of accepted rules keyed by signed
+    `upstream-host` and `upstream-path`, and MUST require `model-rule` and
+    `text-rule` to equal the accepted rules exactly. Otherwise the model and answer
+    text are **not checked** (a relay could otherwise choose a misleading field);
+    the Verifier reports that and does not fail the other checks because of it.
+11. Apply §5.5 extraction with those rules to the received response body. A
+    non-empty `response-model` is verified iff it equals the extracted model; a
+    non-empty `response-text-sha256` is verified iff it equals the extracted digest.
+    Empty values are reported as not covered.
+
+A Verifier MAY report "model and answer text verified" when §8.1, §8.3-§8.5 and
+both checks of this section pass, even if §8.2 step 4 fails; it MUST then state
+that the full response body differs from the signed one.
 
 ## 9. Versioning and Crypto Agility
 
-- The signing **domain string** (`tee-exchange-v2`) is the version and
+- The signing **domain string** (`tee-exchange-v2`, `tee-exchange-v3`) is the version and
   cross-protocol separator: it is the first line of every Statement, so a
   signature for one domain can never validate under another. Any change to the
   Statement layout, field set, normalization, or signature algorithm MUST change
@@ -554,7 +647,13 @@ covers at least:
   uppercasing, and a `content-type` containing `; charset=…`;
 - an already-normalized exchange;
 - empty request and response bodies;
-- non-ASCII (UTF-8) bodies hashed identically on both sides.
+- non-ASCII (UTF-8) bodies hashed identically on both sides;
+- v3 (`cases_v3`): model and text extraction from SSE with mixed CRLF/LF, comments,
+  `\u` escapes, non-text deltas and non-JSON `data`; no rules; a non-SSE body; a
+  broken JSON event; an unpaired surrogate; an invalid model value with an
+  unterminated last event; rules for a second event format; and the JSON limits
+  (127 levels and an underflowing number accepted, 128 levels and an overflowing
+  number rejected).
 
 A conforming implementation MUST, for every vector, produce a Statement whose
 octets equal the vector's expected octets exactly, and digests equal to the
