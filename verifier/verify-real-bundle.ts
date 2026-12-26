@@ -50,5 +50,5 @@ console.log('上游 host :', result.provenance.upstreamHost, result.provenance.u
 console.log('状态/类型 :', `${result.provenance.httpStatus} · ${result.provenance.respContentType}`);
 console.log('──');
 for (const c of result.checks) console.log(`  ${c.ok ? '✅' : '❌'} ${String(c.name).padEnd(6, '　')} ${c.detail}`);
-console.log(`  判定: ${result.ok ? '✅ 全过——真飞地跑审计代码、host 已签名覆盖、请求绑定(答的就是你这条请求)、签了这条真实响应' : result.answerOk ? '⚠️ 型号与回答文字已验证,但整包字节与签名不一致(中转改过响应的其他部分,例如消息 ID)' : '❌ 校验失败'}`);
+console.log(`  判定: ${result.ok ? '✅ 全过——真飞地跑审计代码、host 已签名覆盖、请求绑定(答的就是你这条请求)、签了这条真实响应' : result.answerOk ? '⚠️ 模型 ID 与回答文字已验证,但整包字节与签名不一致(中转改过响应的其他部分,例如消息 ID)' : '❌ 校验失败'}`);
 process.exit(result.ok ? 0 : 1);

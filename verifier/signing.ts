@@ -1,4 +1,4 @@
-// 签名覆盖规范(v2 字段分解 + v3 型号与回答文字) —— the v2 / v3 signing statements.
+// 签名覆盖规范(v2 字段分解 + v3 模型 ID 与回答文字) —— the v2 / v3 signing statements.
 //
 // 飞地(Rust `enclave/src/statement.rs`、`extract.rs`)、本文件(verifier)、浏览器(docs/tee-verify.html)
 // 三处必须**逐字节**产出同一份声明,否则验签必崩 —— 自证的承重墙。golden 向量锁死:`signing-vectors.json`
@@ -95,7 +95,7 @@ export function computeV2SigningMaterial(input: {
   return { statement, digests: { requestBody, responseBody } };
 }
 // ---------------------------------------------------------------------------------------------
-// v3:型号与回答文字
+// v3:模型 ID 与回答文字
 
 export const SIGNING_DOMAIN_V3 = 'tee-exchange-v3';
 
@@ -233,7 +233,7 @@ const utf8Strict = new TextDecoder('utf-8', { fatal: true });
  * 按规则从(解开 Content-Encoding 后的)响应体取 v3 的四个值,语义与飞地 extract.rs 一致:
  * 只读 text/event-stream;行以 LF 结束、去掉一个结尾 CR;同一事件的 data 行用 LF 拼接,空行结束事件,
  * 结尾未结束的事件丢弃;首字节不是 `{` 的载荷跳过;以 `{` 开头的载荷必须是合法 JSON、单个事件不超过 1 MiB,
- * (含 serde_json 拒绝的不成对代理项、溢出数字、嵌套超过 127 层)否则两项结果都留空。型号取第一个命中值,须为 1-128 字节可见 ASCII,否则留空;文字是所有命中值按顺序拼接后的 SHA-256。
+ * (含 serde_json 拒绝的不成对代理项、溢出数字、嵌套超过 127 层)否则两项结果都留空。模型 ID 取第一个命中值,须为 1-128 字节可见 ASCII,否则留空;文字是所有命中值按顺序拼接后的 SHA-256。
  */
 export function extractV3(
   body: Uint8Array,

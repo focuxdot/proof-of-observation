@@ -28,7 +28,7 @@
 2. **边流式返回响应、边计算哈希** —— 不缓冲完整响应体；
 3. **签名一份 `tee-exchange-v2` 字段分解声明**（Ed25519），把路由事实
    （host / path / method / status / content-type）与请求体、响应体哈希绑定在一起。
-   `tee-exchange-v3` 声明还会解开响应的 `Content-Encoding`，并签上型号和回答文字的哈希
+   `tee-exchange-v3` 声明还会解开响应的 `Content-Encoding`，并签上模型 ID 和回答文字的哈希
    （按每次请求传入、同样签进声明的规则提取），响应其他部分被改过时这两项也能单独核对；
 4. 附带一份 **NSM attestation**，把签名公钥和 enclave 的 **PCR0** 绑定到 AWS Nitro 根。
 
@@ -63,7 +63,7 @@ enclave 的完整受度量 TCB 位于 [`enclave/`](enclave)；在固定工具链
 该生产值对应受度量源码 revision
 `4392b83ebb0c76b6291faa26a566ed9075a45a59`。2026-12-26 在 aarch64 构建机以
 Docker 29.1.3 + nitro-cli 1.4.5 无缓存双构，两次均得到上面的值。本版加入 tee-exchange-v3
-声明：请求要求时，飞地自己解开响应的 Content-Encoding，并按请求带来的规则另外签名响应型号和
+声明：请求要求时，飞地自己解开响应的 Content-Encoding，并按请求带来的规则另外签名响应模型 ID 和
 回答文字的 SHA-256。其余受度量源（含 384 路 worker 池、vendored `btls-sys` 中的 TLS 1.3
 ML-DSA 签名算法、100MiB 单帧请求体上限、1860 秒受度量 I/O 兜底、Grok 1.0.24 配置）与
 revision `0a4b41a9` 一致。此前生产值 `0d41dc03…41d77`（revision `0a4b41a9`）、

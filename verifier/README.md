@@ -1,4 +1,4 @@
-# 自证验证侧 + golden 向量(v2 字段分解 / v3 型号与回答文字)
+# 自证验证侧 + golden 向量(v2 字段分解 / v3 模型 ID 与回答文字)
 
 > 总纲见 [`../docs/TEE.md`](../docs/TEE.md);签名设计见 [`../docs/tee-signing-v2-design.md`](../docs/tee-signing-v2-design.md)。
 >
@@ -10,7 +10,7 @@
 | 文件 | 角色 |
 |---|---|
 | `signing.ts` | v2/v3 声明 `buildV2Statement` / `buildV3Statement` 与 v3 提取 `extractV3`(承重墙;与飞地 Rust `statement.rs` / `extract.rs` 逐字节一致) |
-| `tee-verify-core.ts` | 共享验证核:按版本重建声明验签 + body 哈希核对 + 读 host;v3 另按认可规则(`ACCEPTED_EXTRACT_RULES`)核对型号与回答文字;各验证器共用、零漂移 |
+| `tee-verify-core.ts` | 共享验证核:按版本重建声明验签 + body 哈希核对 + 读 host;v3 另按认可规则(`ACCEPTED_EXTRACT_RULES`)核对模型 ID 与回答文字;各验证器共用、零漂移 |
 | `verify-attestation-cose.mjs` | 真 Nitro attestation(COSE_Sign1 / ECDSA-P384 / X.509 链到 AWS 根)验证器 |
 | `tee-verify-stream.ts` | CLI 抓包抽查(response-only):SSE / multipart → 验 v2/v3 proof + **读出签名覆盖的 host** |
 | `verify-real-bundle.ts` | CLI 整 bundle 离线验(full 档):多一项请求绑定 |

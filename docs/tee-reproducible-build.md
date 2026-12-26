@@ -14,7 +14,7 @@ TEE 自证的承重墙之一:用户验 attestation 时比对的 `expectedPcr0`,�
 > 这是当前生产值，对应受度量源码 revision
 > `4392b83ebb0c76b6291faa26a566ed9075a45a59`。2026-12-26 在 aarch64 构建机以
 > Docker 29.1.3 + nitro-cli 1.4.5 无缓存双次构建，两次一致（`PCR0_A == PCR0_B`）。
-> 本版加入 tee-exchange-v3 声明（飞地解开响应的 Content-Encoding，另签响应型号与回答文字的
+> 本版加入 tee-exchange-v3 声明（飞地解开响应的 Content-Encoding，另签响应模型 ID 与回答文字的
 > SHA-256），其余受度量源与 revision `0a4b41a9` 一致。此前生产值 `0d41dc03…41d77`（revision
 > `0a4b41a9`，飞地 worker 池从 192 提高到 384）、`d6c4f4ff…138cc`（revision `4c90cbd2`，在 vendored `btls-sys`
 > 0.5.6 的 BoringSSL 中登记 TLS 1.3 ML-DSA 签名算法 `mldsa44` / `mldsa65` / `mldsa87`）、

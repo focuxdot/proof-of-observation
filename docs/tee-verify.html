@@ -1216,7 +1216,7 @@ function buildV2Statement(t){
 }
 // <v3-extract> v3 声明与提取:与 verifier/signing.ts buildV3Statement / extractV3、飞地 extract.rs 逐字节一致(golden 向量 cases_v3 锁)。
 const SIGNING_DOMAIN_V3 = 'tee-exchange-v3';
-// 本页认可的提取规则(按签名覆盖的 host + path)。proof 里的规则须逐字相同,型号和回答文字才算验过。
+// 本页认可的提取规则(按签名覆盖的 host + path)。proof 里的规则须逐字相同,模型 ID 和回答文字才算验过。
 const ACCEPTED_EXTRACT_RULES = {
   'api.anthropic.com': {
     '/v1/messages': {
@@ -1485,7 +1485,7 @@ async function runChecks(bundle, trust, nonceField){
   const fresh = fTimeValid===null ? 'na' : (fChainOk ? (fTimeValid?'ok':'expired') : 'na');
   const servedModel=extractServedModel(bundle.responseBody_b64);
   const respOk=valid&&(hasResponseBody?bodyOk:true);
-  // v3:型号与回答文字。规则须是本页认可的那条,再用同一规则从你收到的响应里重算、与签名覆盖的值比对。
+  // v3:模型 ID 与回答文字。规则须是本页认可的那条,再用同一规则从你收到的响应里重算、与签名覆盖的值比对。
   let answer=null;
   if(t.v===3&&(t.response_model||t.response_text_sha256)){
     const accepted=acceptedExtractRules(t.upstream_host,t.upstream_path);
@@ -1499,7 +1499,7 @@ async function runChecks(bundle, trust, nonceField){
     answer={ruleOk, skipReason, model:t.response_model||'', modelSigned:!!t.response_model, textSigned:!!t.response_text_sha256, modelOk, textOk,
       ok:!!t.response_model&&!!t.response_text_sha256&&modelOk&&textOk};
   }
-  // 整包哈希对不上、但型号和回答文字都验过:网关改过响应的其他部分(例如消息 ID)。
+  // 整包哈希对不上、但模型 ID 和回答文字都验过:网关改过响应的其他部分(例如消息 ID)。
   const answerOnly=!!(answer&&answer.ok&&valid&&hasResponseBody&&!bodyOk);
   const esc=s=>String(s).replace(/[<&]/g,c=>c==='<'?'&lt;':'&amp;');
   const none=()=>L('(无)','(none)');
@@ -1671,7 +1671,7 @@ async function runChecks(bundle, trust, nonceField){
 
   // 段C 本次响应 → 可信回答(消费:段B 的可信签名钥)
   const signedFacts = (answer&&answer.modelOk)
-    ? L('来源 <b>','source <b>')+esc(host)+L('</b>、型号 <b>','</b>, model <b>')+esc(answer.model)+L('</b> 与响应内容','</b>, and response content')
+    ? L('来源 <b>','source <b>')+esc(host)+L('</b>、模型 ID <b>','</b>, model ID <b>')+esc(answer.model)+L('</b> 与响应内容','</b>, and response content')
     : L('来源 <b>','source <b>')+esc(host)+L('</b> 与响应内容','</b> and response content');
   const cModals = {
     hash:
@@ -1685,7 +1685,7 @@ async function runChecks(bundle, trust, nonceField){
       '<p>'+L('想连签名一起验完整 bundle(需仓库 + tsx):','To verify the full bundle including the signature (requires repo + tsx):')+'</p>'+
       bundleSelf(L('看 <code>响应签名 ✅</code>,且 module/host 与你的一致','<code>response signature ✅</code>, with module/host matching your material'))+
       '<p class="mlabel">'+L('③ 原理','③ Principle')+'</p>'+
-      '<p class="mwhy">'+L('TEE签名覆盖的是<b>响应正文的 SHA-256</b>;proof 不携带正文本身,只携带这个哈希。你手里的字节重算哈希 == 被签名的哈希 ⟹ 一字未改。','The TEE signature covers the <b>SHA-256 of the response body</b>. The proof carries the hash, not the body. If the hash recomputed from your bytes equals the signed hash, the bytes are unchanged.')+L(' 来源 host <b>',' The source host <b>')+esc(host)+L('</b> 也在签名里,不可篡改。','</b> is also in the signature and cannot be tampered with.')+(t.v===3?L(' 网关改过响应(例如消息 ID)时这一步对不上,型号和回答文字另有两项单独核对(步骤3、4)。',' When the gateway changed the response (for example message IDs), this step fails; the model and answer text are checked separately in steps 3 and 4.'):L(' 响应里的型号只有在这一步通过时才可信。',' The model named in the response is only trustworthy when this step passes.'))+'</p>',
+      '<p class="mwhy">'+L('TEE签名覆盖的是<b>响应正文的 SHA-256</b>;proof 不携带正文本身,只携带这个哈希。你手里的字节重算哈希 == 被签名的哈希 ⟹ 一字未改。','The TEE signature covers the <b>SHA-256 of the response body</b>. The proof carries the hash, not the body. If the hash recomputed from your bytes equals the signed hash, the bytes are unchanged.')+L(' 来源 host <b>',' The source host <b>')+esc(host)+L('</b> 也在签名里,不可篡改。','</b> is also in the signature and cannot be tampered with.')+(t.v===3?L(' 网关改过响应(例如消息 ID)时这一步对不上,模型 ID 和回答文字另有两项单独核对(步骤3、4)。',' When the gateway changed the response (for example message IDs), this step fails; the model ID and answer text are checked separately in steps 3 and 4.'):L(' 响应里的模型 ID 只有在这一步通过时才可信。',' The model ID named in the response is only trustworthy when this step passes.'))+'</p>',
     verify:
       '<h3>'+L('步骤2 · 这份声明,真是段B 那把公钥签的吗?——Ed25519 验签','Step 2 · Was this statement signed by the public key from stage B? Ed25519 check.')+'</h3>'+
       '<p class="mlabel">'+L('① 解析结果','① Parsed result')+'</p>'+
@@ -1708,11 +1708,11 @@ async function runChecks(bundle, trust, nonceField){
             '<div class="vc-hash-row"><span class="vc-hash-k">'+L('签名覆盖','signed hash')+'</span><span class="vc-hash-v" title="'+esc(t.response_body_sha256)+'">'+short(t.response_body_sha256)+'</span></div>'+
           '</div>'):L('你没贴响应正文 —— 无法重算哈希(只能确认TEE签过这个哈希)','No response body was provided, so the hash cannot be recomputed. The page can only confirm the TEE signed this hash.')},
       {n:2, ok:valid, modalKey:'verify', title:L('声明真是这TEE签的吗?—— Ed25519 验签','Was the statement signed by this TEE? Ed25519 check.'),
-        line:(t.v===3?L('用段B 的公钥验签名(覆盖 host/nonce/响应哈希/型号/回答文字哈希) → <b>','Verify the signature with the stage-B public key (covering host/nonce/response hash/model/answer-text hash) → <b>'):L('用段B 的公钥验签名(覆盖 host/nonce/响应哈希) → <b>','Verify the signature with the stage-B public key (covering host/nonce/response hash) → <b>'))+(valid?L('确由TEE签出 ✓','signed by the TEE ✓'):(sigErr?L('验签异常 ✗','verification error ✗'):L('验签失败 ✗','verification failed ✗')))+'</b>'},
-    ].concat(answer&&answer.modelSigned?[{n:3, ok:answer.modelOk, skip:!!answer.skipReason, title:L('型号是上游原样吗?','Is the model the upstream value?'),
-        line:answer.skipReason==='rule'?L('取型号的规则不是本页认可的 → <b>未核对</b>','The model rule is not one this page accepts → <b>not checked</b>')
-          :answer.skipReason==='nobody'?L('签名覆盖的型号 <b>','Signed model <b>')+esc(answer.model)+L('</b>;你没贴响应正文,无法和你收到的核对','</b>; no response body was provided, so it cannot be compared with what you received')
-          :L('签名覆盖的型号 <b>','Signed model <b>')+esc(answer.model)+L('</b>,用同一规则从你收到的响应里取 → <b>','</b>; the same rule applied to your response → <b>')+(answer.modelOk?L('一致 ✓','matches ✓'):L('不一致 ✗','does not match ✗'))+'</b>'}]:[])
+        line:(t.v===3?L('用段B 的公钥验签名(覆盖 host/nonce/响应哈希/模型 ID/回答文字哈希) → <b>','Verify the signature with the stage-B public key (covering host/nonce/response hash/model ID/answer-text hash) → <b>'):L('用段B 的公钥验签名(覆盖 host/nonce/响应哈希) → <b>','Verify the signature with the stage-B public key (covering host/nonce/response hash) → <b>'))+(valid?L('确由TEE签出 ✓','signed by the TEE ✓'):(sigErr?L('验签异常 ✗','verification error ✗'):L('验签失败 ✗','verification failed ✗')))+'</b>'},
+    ].concat(answer&&answer.modelSigned?[{n:3, ok:answer.modelOk, skip:!!answer.skipReason, title:L('模型 ID 是上游原样吗?','Is the model ID the upstream value?'),
+        line:answer.skipReason==='rule'?L('取模型 ID 的规则不是本页认可的 → <b>未核对</b>','The model ID rule is not one this page accepts → <b>not checked</b>')
+          :answer.skipReason==='nobody'?L('签名覆盖的模型 ID <b>','Signed model ID <b>')+esc(answer.model)+L('</b>;你没贴响应正文,无法和你收到的核对','</b>; no response body was provided, so it cannot be compared with what you received')
+          :L('签名覆盖的模型 ID <b>','Signed model ID <b>')+esc(answer.model)+L('</b>,用同一规则从你收到的响应里取 → <b>','</b>; the same rule applied to your response → <b>')+(answer.modelOk?L('一致 ✓','matches ✓'):L('不一致 ✗','does not match ✗'))+'</b>'}]:[])
     .concat(answer&&answer.textSigned?[{n:answer.modelSigned?4:3, ok:answer.textOk, skip:!!answer.skipReason, title:L('回答文字是上游原样吗?','Is the answer text the upstream text?'),
         line:answer.skipReason==='rule'?L('取回答文字的规则不是本页认可的 → <b>未核对</b>','The answer-text rule is not one this page accepts → <b>not checked</b>')
           :answer.skipReason==='nobody'?L('你没贴响应正文,无法核对回答文字','No response body was provided, so the answer text cannot be checked')
@@ -1722,7 +1722,7 @@ async function runChecks(bundle, trust, nonceField){
     produces: !valid ? (sigErr?(L('验签异常:','verification error: ')+esc(sigErr)):L('签名未通过 → 来源与内容都无法确认。','signature failed; source and content cannot be trusted.'))
       : !hasResponseBody ? L('声明验签通过:host / nonce / 响应哈希确由TEE签出;但你<b>没贴响应正文</b>,无法证明看到的字节 == 这个哈希。','statement signature passed: host / nonce / response hash were signed by the TEE, but <b>no response body was provided</b>, so the page cannot prove the bytes you saw match that hash.')
       : bodyOk ? (L('得到 <b>可信回答</b> —— ','Result: <b>trusted response</b>. ')+signedFacts+L('已完成核验。',' verified.'))
-      : answerOnly ? L('整包哈希对不上:网关改过响应的其他部分(例如消息 ID)。型号 <b>','The full-body hash does not match: the gateway changed other parts of the response (for example message IDs). The model <b>')+esc(answer.model)+L('</b> 和回答文字与TEE签名一致,没有被改。','</b> and the answer text match the TEE signature and were not changed.')
+      : answerOnly ? L('整包哈希对不上:网关改过响应的其他部分(例如消息 ID)。模型 ID <b>','The full-body hash does not match: the gateway changed other parts of the response (for example message IDs). The model ID <b>')+esc(answer.model)+L('</b> 和回答文字与TEE签名一致,没有被改。','</b> and the answer text match the TEE signature and were not changed.')
       : L('响应正文哈希 ≠ 签名覆盖值 → 这段被改过了。','response-body hash does not match the signed value; this response was modified.')};
 
   const stages=[stageA, stageB, stageC];
@@ -1745,7 +1745,7 @@ const I18N={
     step1:'存下响应材料(response.sse / response.multipart)', step2:'贴 / 拖进下面的框', step3:'点「验证」,看顶部结论',
     localBadge:'🔒 纯本地运行 · 全程无网络请求(DevTools「Network」可核)· 可断网用',
     howSummary:'技术上怎么做到的?',
-    howNote:'验证 <span class="term" title="可信执行环境(Trusted Execution Environment)· 本页实例 = AWS Nitro Enclaves —— 代码与签名密钥跑在隔离硬件里,机器管理员不能取出密钥或伪造签名">TEE</span>(AWS Nitro Enclaves)的 attestation 链到 AWS 根、PCR0 匹配审计镜像;再用文档背书的公钥对<b>字段分解声明</b>(路由/来源明文可还原 + 请求体/响应体各自 sha256;v3 声明另含型号与回答文字哈希)做 Ed25519 验签。纯前端 WebCrypto,零依赖、无网络。',
+    howNote:'验证 <span class="term" title="可信执行环境(Trusted Execution Environment)· 本页实例 = AWS Nitro Enclaves —— 代码与签名密钥跑在隔离硬件里,机器管理员不能取出密钥或伪造签名">TEE</span>(AWS Nitro Enclaves)的 attestation 链到 AWS 根、PCR0 匹配审计镜像;再用文档背书的公钥对<b>字段分解声明</b>(路由/来源明文可还原 + 请求体/响应体各自 sha256;v3 声明另含模型 ID 与回答文字哈希)做 Ed25519 验签。纯前端 WebCrypto,零依赖、无网络。',
     loadTitle:'把你收到的响应放进来',
     dropText:'把 <b>response.sse</b> / <b>response.multipart</b> 文件拖到这里，或点此选择',
     pasteLabel:'或直接粘贴完整响应(连 curl 命令一起贴也行)',
@@ -1794,16 +1794,16 @@ const I18N={
     checkTeeOk:'TEE 远程证明通过', checkTeeBad:'TEE 远程证明失败',
     checkTeeOkDetail:'执行环境为已审计的 AWS Nitro Enclave', checkTeeBadDetail:'执行环境、PCR0 或公钥绑定未通过验证',
     checkSigOk:'响应签名通过', checkSigBad:'响应签名失败',
-    checkSigOkDetail:'来源与正文 hash 被签名覆盖', checkSigOkDetailV3:'来源、正文 hash、型号与回答文字 hash 被签名覆盖', checkSigBadDetail:'来源或响应 hash 的签名无法验证',
-    checkModelOk:'型号已验证', checkModelBad:'型号未通过', checkModelOkDetail:(m)=>'上游返回的型号是 '+m+'，与你收到的响应一致', checkModelBadDetail:'签名覆盖的型号与你收到的响应不一致',
+    checkSigOkDetail:'来源与正文 hash 被签名覆盖', checkSigOkDetailV3:'来源、正文 hash、模型 ID 与回答文字 hash 被签名覆盖', checkSigBadDetail:'来源或响应 hash 的签名无法验证',
+    checkModelOk:'模型 ID 已验证', checkModelBad:'模型 ID 未通过', checkModelOkDetail:(m)=>'上游返回的模型 ID 是 '+m+'，与你收到的响应一致', checkModelBadDetail:'签名覆盖的模型 ID 与你收到的响应不一致',
     checkTextOk:'回答文字已验证', checkTextBad:'回答文字未通过', checkTextOkDetail:'你收到的回答文字与上游原样一致（工具调用、思考内容不在这一项里）', checkTextBadDetail:'你收到的回答文字与签名覆盖的不一致',
-    checkAnswerSkipped:'型号与回答文字未核对', checkAnswerSkippedDetail:'签名里的提取规则不是本页认可的规则，本页不替它背书；其他检查项不受影响',
-    checkHashChangedDetail:'网关改过响应的其他部分（例如消息 ID、工具调用 ID），整包字节与签名覆盖的不一致；型号和回答文字见下面两项',
-    answerOnlyTitle:'型号与回答文字已验证', answerOnlyBadge:'响应有改动', answerOnlyBadgeSub:'整包哈希不一致',
-    answerOnlyLead:(host)=>'这条响应来自 '+host+'。网关改过响应里的部分内容（例如消息 ID），所以整包哈希对不上；型号和回答文字与 TEE 签名一致，没有被改。',
+    checkAnswerSkipped:'模型 ID 与回答文字未核对', checkAnswerSkippedDetail:'签名里的提取规则不是本页认可的规则，本页不替它背书；其他检查项不受影响',
+    checkHashChangedDetail:'网关改过响应的其他部分（例如消息 ID、工具调用 ID），整包字节与签名覆盖的不一致；模型 ID 和回答文字见下面两项',
+    answerOnlyTitle:'模型 ID 与回答文字已验证', answerOnlyBadge:'响应有改动', answerOnlyBadgeSub:'整包哈希不一致',
+    answerOnlyLead:(host)=>'这条响应来自 '+host+'。网关改过响应里的部分内容（例如消息 ID），所以整包哈希对不上；模型 ID 和回答文字与 TEE 签名一致，没有被改。',
     checkHashOk:'正文 hash 匹配', checkHashBad:'正文 hash 不匹配',
     checkHashOkDetail:'还原后的上游正文字节未被篡改', checkHashBadDetail:'还原后的上游正文字节与签名覆盖的 hash 不一致。如果响应是存成文件再上传的，也可能是保存工具改了字节（例如编码转换），请用 curl -o 直接写文件后重试',
-    claimedModel:'声称模型', model:'模型', verifyTime:'验证时间', notRecorded:'未记录',
+    claimedModel:'声称的模型 ID', model:'模型 ID', verifyTime:'验证时间', notRecorded:'未记录',
     sourceLabel:'开源验证来源', localOnly:'纯本地 WebCrypto · 无网络请求',
     rootPin:'（真 Nitro：AWS 根由页面内置 SHA-256 指纹 pin，无需另给公钥）',
     multipartUnavailable:(code)=>'已识别 multipart 响应，但 proof 不可用：'+code,
@@ -1857,7 +1857,7 @@ const I18N={
     step1:'Save the response material (response.sse / response.multipart)', step2:'Paste or drop it below', step3:'Click Verify and read the result',
     localBadge:'🔒 Local-only · no network requests (check DevTools Network) · works offline',
     howSummary:'How does this work?',
-    howNote:'The page verifies the <span class="term" title="Trusted Execution Environment. Here: AWS Nitro Enclaves, where code and signing keys run in isolated hardware.">TEE</span> attestation chain to the AWS root, checks PCR0 against the audited image, then verifies the signed statement with Ed25519. The statement binds the route/source fields and request/response SHA-256 hashes; a v3 statement also binds the model and an answer-text hash. Pure frontend WebCrypto, no dependencies, no network.',
+    howNote:'The page verifies the <span class="term" title="Trusted Execution Environment. Here: AWS Nitro Enclaves, where code and signing keys run in isolated hardware.">TEE</span> attestation chain to the AWS root, checks PCR0 against the audited image, then verifies the signed statement with Ed25519. The statement binds the route/source fields and request/response SHA-256 hashes; a v3 statement also binds the model ID and an answer-text hash. Pure frontend WebCrypto, no dependencies, no network.',
     loadTitle:'Drop in the response you received',
     dropText:'Drop <b>response.sse</b> / <b>response.multipart</b> here, or click to choose',
     pasteLabel:'Or paste the complete response, curl command included if needed',
@@ -1906,16 +1906,16 @@ const I18N={
     checkTeeOk:'TEE remote attestation passed', checkTeeBad:'TEE remote attestation failed',
     checkTeeOkDetail:'The execution environment is the audited AWS Nitro Enclave', checkTeeBadDetail:'The execution environment, PCR0, or key binding failed verification',
     checkSigOk:'Response signature passed', checkSigBad:'Response signature failed',
-    checkSigOkDetail:'Source and response-body hash are covered by the signature', checkSigOkDetailV3:'Source, response-body hash, model and answer-text hash are covered by the signature', checkSigBadDetail:'The source or response hash signature could not be verified',
-    checkModelOk:'Model verified', checkModelBad:'Model check failed', checkModelOkDetail:(m)=>'The upstream returned model '+m+', matching the response you received', checkModelBadDetail:'The signed model does not match the response you received',
+    checkSigOkDetail:'Source and response-body hash are covered by the signature', checkSigOkDetailV3:'Source, response-body hash, model ID and answer-text hash are covered by the signature', checkSigBadDetail:'The source or response hash signature could not be verified',
+    checkModelOk:'Model ID verified', checkModelBad:'Model ID check failed', checkModelOkDetail:(m)=>'The upstream returned model ID '+m+', matching the response you received', checkModelBadDetail:'The signed model ID does not match the response you received',
     checkTextOk:'Answer text verified', checkTextBad:'Answer text check failed', checkTextOkDetail:'The answer text you received is exactly the upstream text (tool calls and thinking are not part of this check)', checkTextBadDetail:'The answer text you received does not match the signed text',
-    checkAnswerSkipped:'Model and answer text not checked', checkAnswerSkippedDetail:'The extraction rules in the signature are not ones this page accepts, so the page does not vouch for them; the other checks are unaffected',
-    checkHashChangedDetail:'The gateway changed other parts of the response (for example message or tool-call IDs), so the full body does not match the signed hash; see the model and answer-text checks below',
-    answerOnlyTitle:'Model and answer text verified', answerOnlyBadge:'Response modified', answerOnlyBadgeSub:'Full-body hash differs',
-    answerOnlyLead:(host)=>'This response came from '+host+'. The gateway changed part of the response (for example message IDs), so the full-body hash does not match; the model and answer text match the TEE signature and were not changed.',
+    checkAnswerSkipped:'Model ID and answer text not checked', checkAnswerSkippedDetail:'The extraction rules in the signature are not ones this page accepts, so the page does not vouch for them; the other checks are unaffected',
+    checkHashChangedDetail:'The gateway changed other parts of the response (for example message or tool-call IDs), so the full body does not match the signed hash; see the model ID and answer-text checks below',
+    answerOnlyTitle:'Model ID and answer text verified', answerOnlyBadge:'Response modified', answerOnlyBadgeSub:'Full-body hash differs',
+    answerOnlyLead:(host)=>'This response came from '+host+'. The gateway changed part of the response (for example message IDs), so the full-body hash does not match; the model ID and answer text match the TEE signature and were not changed.',
     checkHashOk:'Response-body hash matched', checkHashBad:'Response-body hash mismatch',
     checkHashOkDetail:'The reconstructed upstream response bytes were not tampered with', checkHashBadDetail:'The reconstructed upstream response bytes do not match the signed hash. If the response was saved to a file first, the saving tool may have changed bytes (for example an encoding conversion); save it with curl -o and try again',
-    claimedModel:'Claimed model', model:'Model', verifyTime:'Verified at', notRecorded:'not recorded',
+    claimedModel:'Claimed model ID', model:'Model ID', verifyTime:'Verified at', notRecorded:'not recorded',
     sourceLabel:'Open-source verifier', localOnly:'Local WebCrypto · no network requests',
     rootPin:'(Real Nitro: AWS root is pinned by SHA-256 fingerprint in this page; no public key input needed.)',
     multipartUnavailable:(code)=>'Recognized a multipart response, but proof is unavailable: '+code,
@@ -2111,9 +2111,9 @@ async function showProofData(){
     '<pre class="jsonview">'+highlightJson(proofDump)+'</pre>');
 }
 
-// 从已签名的响应里解出「实际服务的型号」——三格式都覆盖:
+// 从已签名的响应里解出「实际服务的模型 ID」——三格式都覆盖:
 //   普通 JSON 响应体 / 不同 SSE 格式 → 取顶层/嵌套 model 字段。
-// 它是响应字节的一部分(被 response_body_sha256 签名覆盖),故可靠 = 上游实际服务的型号。
+// 它是响应字节的一部分(被 response_body_sha256 签名覆盖),故可靠 = 上游实际服务的模型 ID。
 function modelFromResponseJson(j){
   return (j&&j.message&&typeof j.message.model==='string'&&j.message.model)
     || (j&&j.response&&typeof j.response.model==='string'&&j.response.model)
@@ -2659,7 +2659,7 @@ async function runVerification(options={}){
     if(answer.modelSigned) resultChecks.push({ok:answer.modelOk,title:answer.modelOk?tt('checkModelOk'):tt('checkModelBad'),detail:answer.modelOk?tt('checkModelOkDetail',answer.model):tt('checkModelBadDetail')});
     if(answer.textSigned) resultChecks.push({ok:answer.textOk,title:answer.textOk?tt('checkTextOk'):tt('checkTextBad'),detail:answer.textOk?tt('checkTextOkDetail'):tt('checkTextBadDetail')});
   }
-  // 型号以签名覆盖、且与收到的响应一致的为准;否则显示响应自报的(标为「声称」)。
+  // 模型 ID 以签名覆盖、且与收到的响应一致的为准;否则显示响应自报的(标为「声称」)。
   const shownModel=answer&&answer.modelOk?answer.model:servedModel;
   if(res.answerOnly){
     v.className='verdict warn result-summary';

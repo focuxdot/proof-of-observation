@@ -12,12 +12,12 @@
 //   ④ 上游 host:**直接读**签名覆盖的 upstream_host(给了 expectedHost 则比对,否则展示由你判断)
 //   ⑤ 响应签名:用绑定公钥对「重建的声明」验签 + 收到的字节哈希 == 签名覆盖的 response_body_sha256
 //   ⑥ 请求绑定(给了 requestBody 才做):你发的 body 哈希 == 签名覆盖的 request_body_sha256
-//   ⑦ v3 型号 / 回答文字(proof 带了才做):签名里的规则 == 本验证器对该 host+path 认可的规则,
+//   ⑦ v3 模型 ID / 回答文字(proof 带了才做):签名里的规则 == 本验证器对该 host+path 认可的规则,
 //      再用同一规则从你收到的响应里重算,== 签名覆盖的 response_model / response_text_sha256
 // 全过 = 不是黑箱。任一不过 = 当场识破。
 //
-// 网关改过响应(例如 Claude 响应里的消息 ID)时整包哈希对不上,⑤ 不过;但 ⑦ 只看型号和回答文字,
-// 它们和签名、attestation 一起通过时 `answerOk` 为 true:你看到的型号和回答文字就是上游原样。
+// 网关改过响应(例如 Claude 响应里的消息 ID)时整包哈希对不上,⑤ 不过;但 ⑦ 只看模型 ID 和回答文字,
+// 它们和签名、attestation 一起通过时 `answerOk` 为 true:你看到的模型 ID 和回答文字就是上游原样。
 //
 // 两档:full(给了 requestBody)= 多一项请求绑定(答的就是你这条请求);response-only = 只验响应未篡改 + 读 host。
 
@@ -50,7 +50,7 @@ export interface TeeProofWire {
 }
 
 /**
- * 本验证器认可的提取规则(按签名覆盖的 host + path)。proof 里的规则必须逐字等于这里的,型号和回答文字才算验过;
+ * 本验证器认可的提取规则(按签名覆盖的 host + path)。proof 里的规则必须逐字等于这里的,模型 ID 和回答文字才算验过;
  * 否则网关可以换一条规则、取一个误导性的字段。新增厂商只改这张表(和网关),不动飞地。
  */
 export const ACCEPTED_EXTRACT_RULES: Record<string, Record<string, { model: string; text: string }>> = {
@@ -103,7 +103,7 @@ export interface TeeCheck {
 
 export interface TeeVerifyResult {
   ok: boolean;
-  // v3:远程证明、签名、型号、回答文字都通过(整包哈希和请求绑定不计)。v2 或没覆盖时为 false。
+  // v3:远程证明、签名、模型 ID、回答文字都通过(整包哈希和请求绑定不计)。v2 或没覆盖时为 false。
   answerOk: boolean;
   mode: 'full' | 'response-only';
   checks: TeeCheck[];
@@ -121,7 +121,7 @@ export interface TeeVerifyResult {
     httpStatus: number;
     respContentType: string;
   };
-  // v3 签名覆盖的型号(验过才可信,见 checks 里的「型号」项)。
+  // v3 签名覆盖的模型 ID(验过才可信,见 checks 里的「模型 ID」项)。
   answer?: {
     model: string;
     modelVerified: boolean;
@@ -185,7 +185,7 @@ export function verifyTeeExchange(
     checks.push({ name: '请求绑定', ok: reqOk, detail: reqOk ? '你发的请求体哈希 == 签名覆盖值(答的就是你这条请求)' : '你的请求体哈希 ≠ 签名覆盖值(请求被改 / 不是这条)' });
   }
 
-  // ⑦ v3 型号 / 回答文字。
+  // ⑦ v3 模型 ID / 回答文字。
   const answer = t.v === 3 ? answerChecks(t, input.responseBody, signature.sigValid) : undefined;
   if (answer) checks.push(...answer.checks);
 
@@ -263,7 +263,7 @@ function answerChecks(t: TeeProofWire, responseBody: Buffer, sigValid: boolean):
     return {
       summary,
       checks: [{
-        name: '型号与回答文字',
+        name: '模型 ID 与回答文字',
         ok: true,
         detail: `未核对:签名里的提取规则不是本验证器对 ${t.upstream_host}${t.upstream_path} 认可的规则(其他检查项不受影响)`,
       }],
@@ -274,11 +274,11 @@ function answerChecks(t: TeeProofWire, responseBody: Buffer, sigValid: boolean):
   if (t.response_model) {
     summary.modelVerified = sigValid && mine.responseModel === t.response_model;
     checks.push({
-      name: '型号',
+      name: '模型 ID',
       ok: summary.modelVerified,
-      detail: !sigValid ? '声明验签未通过,型号不可信'
-        : summary.modelVerified ? `上游返回的型号 = ${t.response_model}(签名覆盖,与你收到的响应一致)`
-          : `签名覆盖的型号 ${t.response_model} ≠ 你收到的响应里的 ${mine.responseModel || '(空)'}`,
+      detail: !sigValid ? '声明验签未通过,模型 ID 不可信'
+        : summary.modelVerified ? `上游返回的模型 ID = ${t.response_model}(签名覆盖,与你收到的响应一致)`
+          : `签名覆盖的模型 ID ${t.response_model} ≠ 你收到的响应里的 ${mine.responseModel || '(空)'}`,
     });
   }
   if (t.response_text_sha256) {

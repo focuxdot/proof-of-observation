@@ -689,7 +689,7 @@ describe('verifyTeeExchange v3 (model and answer text)', () => {
     const r = verify(proof, pubB64, delivered);
     expect(r.ok).toBe(false);
     expect(r.checks.find((c) => c.name === '响应签名')?.ok).toBe(false);
-    expect(r.checks.find((c) => c.name === '型号')?.ok).toBe(true);
+    expect(r.checks.find((c) => c.name === '模型 ID')?.ok).toBe(true);
     expect(r.checks.find((c) => c.name === '回答文字')?.ok).toBe(true);
     expect(r.answerOk).toBe(true);
   });
@@ -704,7 +704,7 @@ describe('verifyTeeExchange v3 (model and answer text)', () => {
   it('catches a changed model', () => {
     const { proof, pubB64 } = makeSignedV3(upstream);
     const r = verify(proof, pubB64, claudeStream('msg_01GATEWAY0', 'claude-haiku-5-5', ['Hel', 'lo']));
-    expect(r.checks.find((c) => c.name === '型号')?.ok).toBe(false);
+    expect(r.checks.find((c) => c.name === '模型 ID')?.ok).toBe(false);
     expect(r.answerOk).toBe(false);
   });
 
@@ -712,8 +712,8 @@ describe('verifyTeeExchange v3 (model and answer text)', () => {
     const { proof, pubB64 } = makeSignedV3(upstream, { model: CLAUDE_RULES.model, text: '[/type=content_block_start]/content_block/name' });
     const untouched = verify(proof, pubB64, upstream);
     expect(untouched.ok, JSON.stringify(untouched.checks)).toBe(true);
-    expect(untouched.checks.some((c) => c.name === '型号' || c.name === '回答文字')).toBe(false);
-    expect(untouched.checks.find((c) => c.name === '型号与回答文字')?.detail).toMatch(/未核对/);
+    expect(untouched.checks.some((c) => c.name === '模型 ID' || c.name === '回答文字')).toBe(false);
+    expect(untouched.checks.find((c) => c.name === '模型 ID 与回答文字')?.detail).toMatch(/未核对/);
     expect(untouched.answerOk).toBe(false);
     expect(untouched.answer).toEqual({ model: 'claude-opus-5-6', modelVerified: false, textVerified: false });
     // With the IDs replaced nothing vouches for the answer any more.
@@ -726,7 +726,7 @@ describe('verifyTeeExchange v3 (model and answer text)', () => {
     const { proof, pubB64 } = makeSignedV3(upstream);
     const r = verify({ ...proof, response_model: 'claude-haiku-5-5' }, pubB64, upstream);
     expect(r.checks.find((c) => c.name === '响应签名')?.ok).toBe(false);
-    expect(r.checks.find((c) => c.name === '型号')?.ok).toBe(false);
+    expect(r.checks.find((c) => c.name === '模型 ID')?.ok).toBe(false);
     expect(r.answerOk).toBe(false);
   });
 
@@ -734,7 +734,7 @@ describe('verifyTeeExchange v3 (model and answer text)', () => {
     const { proof, pubB64 } = makeSignedV3(upstream, {});
     const r = verify(proof, pubB64, upstream);
     expect(r.ok, JSON.stringify(r.checks)).toBe(true);
-    expect(r.checks.some((c) => c.name === '型号' || c.name === '回答文字')).toBe(false);
+    expect(r.checks.some((c) => c.name === '模型 ID' || c.name === '回答文字')).toBe(false);
     expect(r.answerOk).toBe(false);
     expect(r.answer).toBeUndefined();
   });

@@ -197,8 +197,8 @@ describe('docs/tee-verify.html capture parser preserves signed response bytes', 
     expect(html).toContain("['leaf certificate','The final certificate in the chain");
   });
 
-  it('names a model in the trusted answer stage only when the signature covers it', () => {
-    expect(html).toContain("(answer&&answer.modelOk)\n    ? L('来源 <b>','source <b>')+esc(host)+L('</b>、型号 <b>','</b>, model <b>')+esc(answer.model)");
+  it('names a model ID in the trusted answer stage only when the signature covers it', () => {
+    expect(html).toContain("(answer&&answer.modelOk)\n    ? L('来源 <b>','source <b>')+esc(host)+L('</b>、模型 ID <b>','</b>, model ID <b>')+esc(answer.model)");
     expect(html).not.toContain("esc(servedModel)+L('</b> 与响应内容'");
     expect(html).not.toContain('来源、模型与正文 hash 被签名覆盖');
     expect(html).not.toContain("signedScope+'已完成核验");

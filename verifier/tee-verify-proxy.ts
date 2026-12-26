@@ -218,7 +218,7 @@ function runCli(): void {
       const tag = `${ctx.method} ${ctx.path}`;
       if (!ctx.attested) { console.log(`·  ${tag} —— 未自证(无 proof:非流式 / transform / 降级直连)`); return; }
       if (!v) { console.log(`?  ${tag} —— 有 proof 但无法解析验证`); return; }
-      console.log(`${v.ok ? '✅' : v.answerOk ? '⚠️' : '❌'} ${tag} —— ${v.ok ? '真飞地 · 未篡改' : v.answerOk ? '型号与回答文字已验证 · 整包被中转改过' : '校验失败'}  [host ${v.provenance.upstreamHost}]`);
+      console.log(`${v.ok ? '✅' : v.answerOk ? '⚠️' : '❌'} ${tag} —— ${v.ok ? '真飞地 · 未篡改' : v.answerOk ? '模型 ID 与回答文字已验证 · 整包被中转改过' : '校验失败'}  [host ${v.provenance.upstreamHost}]`);
       if (!v.ok) for (const c of v.checks) if (!c.ok) console.log(`     ❌ ${c.name}: ${c.detail}`);
     },
   });
