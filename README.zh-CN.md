@@ -57,20 +57,21 @@ enclave 的完整受度量 TCB 位于 [`enclave/`](enclave)；在固定工具链
 **当前生产发布版的规范 PCR0：**
 
 ```
-0d41dc0316228fbea586b6c7287d218fefa84ae4586a02e1188ac519581ee5ee89566dadbe8e16d2f88fc7eb9ea41d77
+2c1d37064582a5b1940c1709f636c2ffc9394740ea9d984963138ef77deb55f452a9c5b384ce3596e2917102a4d3d824
 ```
 
 该生产值对应受度量源码 revision
-`0a4b41a9e870158b8d1bbc005d92c03f050c329a`。2026-12-24 在 aarch64 构建机以
-Docker 29.1.3 + nitro-cli 1.4.5 无缓存双构，两次均得到上面的值。本版把飞地 worker 池从 192
-提高到 384（同时处理的请求数）；其余受度量源（含 vendored `btls-sys` 中的 TLS 1.3 ML-DSA
-签名算法、100MiB 单帧请求体上限、1860 秒受度量 I/O 兜底、Grok 1.0.24 配置）与 revision
-`4c90cbd2` 一致。此前生产值 `d6c4f4ff…138cc`（revision `4c90cbd2`）、`4643d6b6…22d2a`
-（revision `da29634a`）、`437cbab8…1dec2`（revision `03fe2a3e`）及 `b1ec0580…f880`
-作为历史值保留。完整流程见
+`4392b83ebb0c76b6291faa26a566ed9075a45a59`。2026-12-26 在 aarch64 构建机以
+Docker 29.1.3 + nitro-cli 1.4.5 无缓存双构，两次均得到上面的值。本版加入 tee-exchange-v3
+声明：请求要求时，飞地自己解开响应的 Content-Encoding，并按请求带来的规则另外签名响应型号和
+回答文字的 SHA-256。其余受度量源（含 384 路 worker 池、vendored `btls-sys` 中的 TLS 1.3
+ML-DSA 签名算法、100MiB 单帧请求体上限、1860 秒受度量 I/O 兜底、Grok 1.0.24 配置）与
+revision `0a4b41a9` 一致。此前生产值 `0d41dc03…41d77`（revision `0a4b41a9`）、
+`d6c4f4ff…138cc`（revision `4c90cbd2`）、`4643d6b6…22d2a`（revision `da29634a`）、
+`437cbab8…1dec2`（revision `03fe2a3e`）及 `b1ec0580…f880` 作为历史值保留。完整流程见
 [`docs/tee-reproducible-build.md`](docs/tee-reproducible-build.md)。
 
-**2026-12-24 核验的生产状态：**运行中的飞地使用上面的规范值。
+**2026-12-26 核验的生产状态：**运行中的飞地使用上面的规范值。
 
 ## 协议规范
 

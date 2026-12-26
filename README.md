@@ -64,23 +64,25 @@ measured TCB lives in [`enclave/`](enclave); built twice with a pinned toolchain
 **Canonical PCR0 of the current production release:**
 
 ```
-0d41dc0316228fbea586b6c7287d218fefa84ae4586a02e1188ac519581ee5ee89566dadbe8e16d2f88fc7eb9ea41d77
+2c1d37064582a5b1940c1709f636c2ffc9394740ea9d984963138ef77deb55f452a9c5b384ce3596e2917102a4d3d824
 ```
 
 This production value corresponds to measured-source revision
-`0a4b41a9e870158b8d1bbc005d92c03f050c329a`. On 2026-12-24 it was built twice
+`4392b83ebb0c76b6291faa26a566ed9075a45a59`. On 2026-12-26 it was built twice
 without a build cache on an aarch64 host with Docker 29.1.3 and nitro-cli 1.4.5;
-both builds produced the value above. This revision raises the enclave worker
-pool from 192 to 384 concurrent requests; the rest of the measured source,
-including the TLS 1.3 ML-DSA signature algorithms in vendored `btls-sys`, the
-100 MiB single-frame request-body limit, the 1860-second measured I/O guards and
-the Grok 1.0.24 profile, is unchanged from revision `4c90cbd2`. The previous
-production PCR0s `d6c4f4ff…138cc` (revision `4c90cbd2`), `4643d6b6…22d2a`
-(revision `da29634a`), `437cbab8…1dec2` (revision `03fe2a3e`) and
-`b1ec0580…f880` remain historical. Full procedure:
+both builds produced the value above. This revision adds the tee-exchange-v3
+statement: asked for it, the enclave decodes the response Content-Encoding and
+also signs the response model and the SHA-256 of the answer text, extracted by
+the rules the request carries. The rest of the measured source, including the
+384-worker pool, the TLS 1.3 ML-DSA signature algorithms in vendored `btls-sys`,
+the 100 MiB single-frame request-body limit, the 1860-second measured I/O guards
+and the Grok 1.0.24 profile, is unchanged from revision `0a4b41a9`. The previous
+production PCR0s `0d41dc03…41d77` (revision `0a4b41a9`), `d6c4f4ff…138cc`
+(revision `4c90cbd2`), `4643d6b6…22d2a` (revision `da29634a`), `437cbab8…1dec2`
+(revision `03fe2a3e`) and `b1ec0580…f880` remain historical. Full procedure:
 [`docs/tee-reproducible-build.md`](docs/tee-reproducible-build.md).
 
-**Production status checked on 2026-12-24:** the running enclave measures the canonical value above.
+**Production status checked on 2026-12-26:** the running enclave measures the canonical value above.
 
 ## Specification
 
