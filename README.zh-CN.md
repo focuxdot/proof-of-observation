@@ -57,21 +57,23 @@ enclave 的完整受度量 TCB 位于 [`enclave/`](enclave)；在固定工具链
 **当前生产发布版的规范 PCR0：**
 
 ```
-2c1d37064582a5b1940c1709f636c2ffc9394740ea9d984963138ef77deb55f452a9c5b384ce3596e2917102a4d3d824
+2f5cbc68404cada34ee9ca4ae588135d2f8f21b7ade1ccc0f574e1515fc82029a5e53cf3320d45294ce75629460fe047
 ```
 
 该生产值对应受度量源码 revision
-`4392b83ebb0c76b6291faa26a566ed9075a45a59`。2026-12-26 在 aarch64 构建机以
-Docker 29.1.3 + nitro-cli 1.4.5 无缓存双构，两次均得到上面的值。本版加入 tee-exchange-v3
-声明：请求要求时，飞地自己解开响应的 Content-Encoding，并按请求带来的规则另外签名响应模型 ID 和
-回答文字的 SHA-256。其余受度量源（含 384 路 worker 池、vendored `btls-sys` 中的 TLS 1.3
-ML-DSA 签名算法、100MiB 单帧请求体上限、1860 秒受度量 I/O 兜底、Grok 1.0.24 配置）与
-revision `0a4b41a9` 一致。此前生产值 `0d41dc03…41d77`（revision `0a4b41a9`）、
+`c6a3f4473aca9b6fb70476c6fce785f82c19d856`。2026-12-29 在 aarch64 构建机以
+Docker 29.1.3 + nitro-cli 1.4.5 无缓存双构，两次均得到上面的值。本版启用 `rustls-webpki`
+的 `aws-lc-rs-unstable` 特性（同一解析版本 `=0.103.13`），并为画像 `#19`（Grok Build
+1.0.122）加入 `GrokGeneration::PqHybridMlDsa`，在 `signature_algorithms` 末尾追加
+ML-DSA-44/65/87 以对齐 rustls 0.23.46。其余受度量源（含 tee-exchange-v3、384 路 worker
+池、vendored `btls-sys` 中的 TLS 1.3 ML-DSA 签名算法、100MiB 单帧请求体上限、1860 秒
+受度量 I/O 兜底、Grok 1.0.24 配置）与 revision `4392b83e` 一致。此前生产值
+`2c1d3706…a4d3d824`（revision `4392b83e`）、`0d41dc03…41d77`（revision `0a4b41a9`）、
 `d6c4f4ff…138cc`（revision `4c90cbd2`）、`4643d6b6…22d2a`（revision `da29634a`）、
 `437cbab8…1dec2`（revision `03fe2a3e`）及 `b1ec0580…f880` 作为历史值保留。完整流程见
 [`docs/tee-reproducible-build.md`](docs/tee-reproducible-build.md)。
 
-**2026-12-26 核验的生产状态：**运行中的飞地使用上面的规范值。
+**2026-12-29 核验的生产状态：**运行中的飞地使用上面的规范值。
 
 ## 协议规范
 

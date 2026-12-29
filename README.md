@@ -64,25 +64,27 @@ measured TCB lives in [`enclave/`](enclave); built twice with a pinned toolchain
 **Canonical PCR0 of the current production release:**
 
 ```
-2c1d37064582a5b1940c1709f636c2ffc9394740ea9d984963138ef77deb55f452a9c5b384ce3596e2917102a4d3d824
+2f5cbc68404cada34ee9ca4ae588135d2f8f21b7ade1ccc0f574e1515fc82029a5e53cf3320d45294ce75629460fe047
 ```
 
 This production value corresponds to measured-source revision
-`4392b83ebb0c76b6291faa26a566ed9075a45a59`. On 2026-12-26 it was built twice
+`c6a3f4473aca9b6fb70476c6fce785f82c19d856`. On 2026-12-29 it was built twice
 without a build cache on an aarch64 host with Docker 29.1.3 and nitro-cli 1.4.5;
-both builds produced the value above. This revision adds the tee-exchange-v3
-statement: asked for it, the enclave decodes the response Content-Encoding and
-also signs the response model and the SHA-256 of the answer text, extracted by
-the rules the request carries. The rest of the measured source, including the
-384-worker pool, the TLS 1.3 ML-DSA signature algorithms in vendored `btls-sys`,
-the 100 MiB single-frame request-body limit, the 1860-second measured I/O guards
-and the Grok 1.0.24 profile, is unchanged from revision `0a4b41a9`. The previous
-production PCR0s `0d41dc03…41d77` (revision `0a4b41a9`), `d6c4f4ff…138cc`
+both builds produced the value above. This revision enables `rustls-webpki`'s
+`aws-lc-rs-unstable` feature (same resolved version `=0.103.13`) and adds
+`GrokGeneration::PqHybridMlDsa` for spec `#19` (Grok Build 1.0.122, listing
+ML-DSA-44/65/87 at the end of `signature_algorithms` to match rustls 0.23.46).
+The rest of the measured source, including tee-exchange-v3, the 384-worker pool,
+the TLS 1.3 ML-DSA signature algorithms in vendored `btls-sys`, the 100 MiB
+single-frame request-body limit, the 1860-second measured I/O guards and the
+Grok 1.0.24 profile, is unchanged from revision `4392b83e`. The previous
+production PCR0s `2c1d3706…a4d3d824` (revision `4392b83e`),
+`0d41dc03…41d77` (revision `0a4b41a9`), `d6c4f4ff…138cc`
 (revision `4c90cbd2`), `4643d6b6…22d2a` (revision `da29634a`), `437cbab8…1dec2`
 (revision `03fe2a3e`) and `b1ec0580…f880` remain historical. Full procedure:
 [`docs/tee-reproducible-build.md`](docs/tee-reproducible-build.md).
 
-**Production status checked on 2026-12-26:** the running enclave measures the canonical value above.
+**Production status checked on 2026-12-29:** the running enclave measures the canonical value above.
 
 ## Specification
 

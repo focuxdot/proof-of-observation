@@ -8,14 +8,17 @@ TEE 自证的承重墙之一:用户验 attestation 时比对的 `expectedPcr0`,�
 ## 规范 PCR0
 
 ```
-2c1d37064582a5b1940c1709f636c2ffc9394740ea9d984963138ef77deb55f452a9c5b384ce3596e2917102a4d3d824
+2f5cbc68404cada34ee9ca4ae588135d2f8f21b7ade1ccc0f574e1515fc82029a5e53cf3320d45294ce75629460fe047
 ```
 
 > 这是当前生产值，对应受度量源码 revision
-> `4392b83ebb0c76b6291faa26a566ed9075a45a59`。2026-12-26 在 aarch64 构建机以
+> `c6a3f4473aca9b6fb70476c6fce785f82c19d856`。2026-12-29 在 aarch64 构建机以
 > Docker 29.1.3 + nitro-cli 1.4.5 无缓存双次构建，两次一致（`PCR0_A == PCR0_B`）。
-> 本版加入 tee-exchange-v3 声明（飞地解开响应的 Content-Encoding，另签响应模型 ID 与回答文字的
-> SHA-256），其余受度量源与 revision `0a4b41a9` 一致。此前生产值 `0d41dc03…41d77`（revision
+> 本版启用 `rustls-webpki` 的 `aws-lc-rs-unstable` 特性（同一解析版本 `=0.103.13`），并为
+> 画像 `#19`（Grok Build 1.0.122）加入 `GrokGeneration::PqHybridMlDsa`，在
+> `signature_algorithms` 末尾追加 ML-DSA-44/65/87 以对齐 rustls 0.23.46，其余受度量源与
+> revision `4392b83e` 一致。此前生产值 `2c1d3706…a4d3d824`（revision `4392b83e`，
+> tee-exchange-v3 声明）、`0d41dc03…41d77`（revision
 > `0a4b41a9`，飞地 worker 池从 192 提高到 384）、`d6c4f4ff…138cc`（revision `4c90cbd2`，在 vendored `btls-sys`
 > 0.5.6 的 BoringSSL 中登记 TLS 1.3 ML-DSA 签名算法 `mldsa44` / `mldsa65` / `mldsa87`）、
 > `4643d6b6…22d2a`（revision `da29634a`，单帧请求体上限 100MiB）、`437cbab8…1dec2`
@@ -25,7 +28,7 @@ TEE 自证的承重墙之一:用户验 attestation 时比对的 `expectedPcr0`,�
 > 飞地源逐字节敏感:`enclave/src/**` 改任一字节(**包括注释**)都可能改变 PCR0;`Cargo.toml`、`Cargo.lock`、
 > `Dockerfile`、`vendor/**` 同为构建输入 → 改动其中任何一项都须重走本流程,确认或更新规范值。
 
-2026-12-24 已核验运行中的生产飞地使用上述规范 PCR0。
+2026-12-29 已核验运行中的生产飞地使用上述规范 PCR0。
 
 ## 钉死的输入(改任一项 PCR0 都会变)
 
@@ -55,7 +58,7 @@ TEE 自证的承重墙之一:用户验 attestation 时比对的 `expectedPcr0`,�
 ## 第三方复算与比对(不信运营方)
 
 ```bash
-# 1. 复现上面的规范值时 checkout 4392b83ebb0c76b6291faa26a566ed9075a45a59
+# 1. 复现上面的规范值时 checkout c6a3f4473aca9b6fb70476c6fce785f82c19d856
 # 2. 在对齐工具链的 aarch64 机器上双构(--no-cache),两次 PCR0 必须逐字节一致
 cd enclave
 docker build --no-cache -t attest:audit .
