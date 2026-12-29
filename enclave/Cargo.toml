@@ -15,6 +15,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
 rustls = { version = "=0.23.37", default-features = false, features = ["ring", "aws_lc_rs", "std", "tls12"] }
+# ML-DSA-44/65/87 verification for the Grok Build 1.0.122 profile (spec #19), which lists them at the end of
+# signature_algorithms. rustls 0.23.37's provider leaves them out; webpki has them behind aws-lc-rs-unstable.
+# Same webpki version rustls already resolves to, so no other profile's ClientHello moves. Changes PCR0.
+webpki = { package = "rustls-webpki", version = "=0.103.13", default-features = false, features = ["aws-lc-rs-unstable", "std"] }
 webpki-roots = "0.26"
 h2 = "=0.4.15"
 http = "=1.4.0"

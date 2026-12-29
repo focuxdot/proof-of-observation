@@ -55,6 +55,7 @@ dependencies = [
  "indexmap",
  "openssl",
  "rustls",
+ "rustls-webpki",
  "serde",
  "serde_bytes",
  "serde_json",
