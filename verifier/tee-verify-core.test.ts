@@ -15,10 +15,11 @@ import {
   TEE_PROOF_EVENT,
   WOKEY_SSE_TRANSPORT_KEEPALIVE_V1,
   ACCEPTED_EXTRACT_RULES,
+  ACCEPTED_TURN_RULES,
   type TeeProofWire,
   type AttestationVerifier,
 } from './tee-verify-core.ts';
-import { buildV3Statement, computeV2SigningMaterial, extractV3, sha256 } from './signing.ts';
+import { buildV3Statement, buildV4Statement, computeV2SigningMaterial, extractV3, sha256 } from './signing.ts';
 
 const NONCE = Buffer.from('a-fresh-16b-nonce').toString('base64');
 const PCR0 = 'aeb9e595deadbeef';
@@ -737,5 +738,59 @@ describe('verifyTeeExchange v3 (model and answer text)', () => {
     expect(r.checks.some((c) => c.name === '模型 ID' || c.name === '回答文字')).toBe(false);
     expect(r.answerOk).toBe(false);
     expect(r.answer).toBeUndefined();
+  });
+});
+
+// v4:长连接上的一轮,用户收到的就是被签名的那份 SSE。
+describe('verifyTeeExchange v4 (one turn on a WebSocket connection)', () => {
+  const [host, path] = ['chatgpt.com', '/backend-api/codex/responses'];
+  const RULES = ACCEPTED_TURN_RULES[host]![path]!;
+  const event = (value: { type: string }) => `event: ${value.type}\ndata: ${JSON.stringify(value)}\n\n`;
+  const answer = Buffer.from([
+    { type: 'response.created', response: { id: 'resp_2', model: 'gpt-6.3-astra' } },
+    { type: 'response.output_text.delta', delta: 'Hi' },
+    { type: 'response.completed', response: { id: 'resp_2' } },
+  ].map(event).join(''));
+
+  function verify(received: Buffer, overrides: Partial<TeeProofWire> = {}, edited: Partial<TeeProofWire> = {}) {
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+    const x = extractV3(answer, ACCEPTED_EXTRACT_RULES[host]![path]!, 'text/event-stream');
+    const proof: TeeProofWire = {
+      v: 4, public_key: publicKey.export({ format: 'der', type: 'spki' }).toString('base64'), nonce: NONCE,
+      upstream_host: host, upstream_path: path, http_method: 'GET', http_status: 101, resp_content_type: '',
+      request_body_sha256: sha256(REQUEST_BODY).toString('hex'), response_body_sha256: sha256(answer).toString('hex'),
+      signature: '', attestation: 'AA==',
+      model_rule: x.modelRule, response_model: x.responseModel, text_rule: x.textRule, response_text_sha256: x.responseTextSha256Hex,
+      message_rule: RULES.message, context_rule: RULES.context, request_context: 'resp_1', ...overrides,
+    };
+    proof.signature = edSign(null, buildV4Statement({
+      nonceB64: proof.nonce, upstreamHost: host, upstreamPath: path, httpMethod: 'GET', httpStatus: 101, respContentType: '',
+      requestBodySha256Hex: proof.request_body_sha256, responseBodySha256Hex: proof.response_body_sha256,
+    }, x, { messageRule: proof.message_rule!, contextRule: proof.context_rule!, requestContext: proof.request_context! }), privateKey).toString('base64');
+    return verifyTeeExchange(
+      { expectedPcr0: PCR0, responseBody: received, proof: { ...proof, ...edited } },
+      { verifyAttestationDoc: stubAtt({ publicKey: proof.public_key }) },
+    );
+  }
+  const failed = (r: { checks: Array<{ name: string; ok: boolean }> }) => r.checks.filter((c) => !c.ok).map((c) => c.name);
+
+  it('verifies the answer, its model and text, and says which answer the request goes on from', () => {
+    const r = verify(answer);
+    expect(failed(r)).toEqual([]);
+    expect(r.answer).toEqual({ model: 'gpt-6.3-astra', modelVerified: true, textVerified: true });
+    expect(r.checks.find((c) => c.name === '这一轮的范围')?.detail).toContain('resp_1');
+    expect(verify(answer, { request_context: '' }).checks.find((c) => c.name === '这一轮的范围')?.detail).toContain('自带全部内容');
+  });
+
+  it('fails an answer with an event missing, and one whose missing event the signed rule leaves out', () => {
+    const without = Buffer.from(answer.toString().replace(/event: response\.output_text\.delta[^]*?\n\n/, ''));
+    expect(failed(verify(without))).toEqual(['响应签名', '回答文字']);
+    const r = verify(answer, { message_rule: 'event=/type;send=response.created,response.completed;end=response.completed' });
+    expect(failed(r)).toEqual(['这一轮的范围']);
+    expect(r.answerOk).toBe(false);
+  });
+
+  it('fails once the request context is edited', () => {
+    expect(failed(verify(answer, {}, { request_context: '' }))).toContain('响应签名');
   });
 });

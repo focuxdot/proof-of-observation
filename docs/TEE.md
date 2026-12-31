@@ -1,6 +1,6 @@
 # proof-of-observation — 出口自证(总纲)
 
-一个 AWS Nitro enclave:在飞地内终结上游 TLS、流式哈希响应、对一份 `tee-exchange-v2` / `tee-exchange-v3` 字段分解声明做
+一个 AWS Nitro enclave:在飞地内终结上游 TLS、流式哈希响应、对一份 `tee-exchange-v2` / `v3` / `v4` 字段分解声明做
 Ed25519 签名,并用 NSM attestation 把签名公钥 + PCR0 绑定到 AWS Nitro 根 —— 让用户能**自己验证**:
 拿到的响应确实来自指定上游、且字节未被篡改,**无需信任中转方**。
 
@@ -28,6 +28,9 @@ Ed25519 签名,并用 NSM attestation 把签名公钥 + PCR0 绑定到 AWS Nitro
 4. 按 `tee-exchange-v2` / `tee-exchange-v3` 规范构建字段分解声明 → 用飞地私钥(开机生成、**永不出飞地**)签 → 取**绑入本次 nonce** 的 attestation。
 5. 回 attestation + 响应 + 签名声明(proof)。
 
+上游接口走 WebSocket 时,一条连接承载多轮对话:飞地终结 TLS、自己发握手请求,之后两个方向的字节照原样转发,同时读出其中的
+消息;每轮回答结束时单独签一份 `tee-exchange-v4` 声明。连接的建立、复用、压缩都由父实例负责,飞地只读不写。
+
 飞地是**受度量 TCB**:它做什么,就是公布的 PCR0 所度量的那份代码(见 §4)。
 
 ## 2. 信任模型(完整性,不是机密性)
@@ -41,6 +44,8 @@ Ed25519 签名,并用 NSM attestation 把签名公钥 + PCR0 绑定到 AWS Nitro
 `resp-content-type`、`request-body-sha256`、`response-body-sha256`;v3 另含 `model-rule`、`response-model`、
 `text-rule`、`response-text-sha256`(规则原文 + 按规则取到的模型 ID 与回答文字哈希,见
 [`proof-of-observation-protocol-v1.md`](proof-of-observation-protocol-v1.md) §5.5)。凭证头(`Authorization`)**不进签名**。
+v4 另加 `message-rule`、`context-rule`、`request-context`:哪些消息属于回答、怎样算结束,以及这轮请求接在上游哪条回答之后
+(空 = 请求自带全部内容)。每份 v4 证明只覆盖一轮,前文由那几轮自己的证明覆盖(§5.6)。
 中转改过响应(例如消息 ID)时整包哈希对不上,但 v3 的模型 ID 和回答文字仍可单独核对;验证器只认它自己表里的规则。
 残余风险(headers / query 不绑定)见 [`tee-signing-v2-design.md`](tee-signing-v2-design.md) §9。
 

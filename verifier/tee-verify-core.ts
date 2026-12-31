@@ -14,6 +14,8 @@
 //   ⑥ 请求绑定(给了 requestBody 才做):你发的 body 哈希 == 签名覆盖的 request_body_sha256
 //   ⑦ v3 模型 ID / 回答文字(proof 带了才做):签名里的规则 == 本验证器对该 host+path 认可的规则,
 //      再用同一规则从你收到的响应里重算,== 签名覆盖的 response_model / response_text_sha256
+//   ⑧ v4(WebSocket 连接上的一轮):签名里「哪些消息属于回答」和「接在哪条回答后面」的规则 == 本验证器认可的规则,
+//      否则网关可以挑一条漏掉部分消息的规则,而整包哈希照样对得上。⑤⑦ 不变:用户收到的就是被签名的那份字节
 // 全过 = 不是黑箱。任一不过 = 当场识破。
 //
 // 网关改过响应(例如 Claude 响应里的消息 ID)时整包哈希对不上,⑤ 不过;但 ⑦ 只看模型 ID 和回答文字,
@@ -22,13 +24,13 @@
 // 两档:full(给了 requestBody)= 多一项请求绑定(答的就是你这条请求);response-only = 只验响应未篡改 + 读 host。
 
 import { createPublicKey, verify as edVerify } from 'node:crypto';
-import { buildV2Statement, buildV3Statement, extractV3, sha256 } from './signing.ts';
+import { buildV2Statement, buildV3Statement, buildV4Statement, extractV3, sha256 } from './signing.ts';
 // @ts-expect-error 纯 JS 零依赖模块
 import { verifyAttestationDoc as realVerifyAttestationDoc } from './verify-attestation-cose.mjs';
 
 // v2 proof 线格式(docs/tee-signing-v2-design.md §5)。前 9 字段(nonce…response_body_sha256)即签名载荷。
 export interface TeeProofWire {
-  v?: number; // 2 | 3
+  v?: number; // 2 | 3 | 4
   alg?: string;
   public_key: string; // base64 SPKI
   nonce: string; // base64
@@ -47,6 +49,10 @@ export interface TeeProofWire {
   response_model?: string;
   text_rule?: string;
   response_text_sha256?: string;
+  // v4:哪些消息属于回答、怎样算结束;请求里哪个字段指出接在哪条回答后面,以及它的值(空 = 请求自带全部内容)。
+  message_rule?: string;
+  context_rule?: string;
+  request_context?: string;
 }
 
 /**
@@ -58,6 +64,22 @@ export const ACCEPTED_EXTRACT_RULES: Record<string, Record<string, { model: stri
     '/v1/messages': {
       model: '[/type=message_start]/message/model',
       text: '[/type=content_block_delta][/delta/type=text_delta]/delta/text',
+    },
+  },
+  'chatgpt.com': {
+    '/backend-api/codex/responses': {
+      model: '[/type=response.created]/response/model',
+      text: '[/type=response.output_text.delta]/delta',
+    },
+  },
+};
+
+/** v4 的两条规则,同样按 host + path 逐字核对。语法见 enclave/src/ws_turn.rs。 */
+export const ACCEPTED_TURN_RULES: Record<string, Record<string, { message: string; context: string }>> = {
+  'chatgpt.com': {
+    '/backend-api/codex/responses': {
+      message: 'event=/type;send=response.*,error;skip=response.metadata;end=response.completed,response.failed,response.incomplete,error',
+      context: '/previous_response_id',
     },
   },
 };
@@ -186,8 +208,9 @@ export function verifyTeeExchange(
   }
 
   // ⑦ v3 模型 ID / 回答文字。
-  const answer = t.v === 3 ? answerChecks(t, input.responseBody, signature.sigValid) : undefined;
+  const answer = t.v === 3 || t.v === 4 ? answerChecks(t, input.responseBody, signature.sigValid) : undefined;
   if (answer) checks.push(...answer.checks);
+  if (t.v === 4) checks.push(turnCheck(t, signature.sigValid));
 
   const ok = checks.length > 0 && checks.every((c) => c.ok);
   const answerOk = Boolean(answer?.summary?.modelVerified && answer.summary.textVerified)
@@ -220,15 +243,18 @@ function signedStatement(t: TeeProofWire): Buffer {
     requestBodySha256Hex: t.request_body_sha256,
     responseBodySha256Hex: t.response_body_sha256,
   };
-  if (t.v === 3) {
-    return buildV3Statement(fields, {
-      modelRule: t.model_rule ?? '',
-      responseModel: t.response_model ?? '',
-      textRule: t.text_rule ?? '',
-      responseTextSha256Hex: t.response_text_sha256 ?? '',
-    });
-  }
-  return buildV2Statement(fields);
+  if (t.v !== 3 && t.v !== 4) return buildV2Statement(fields);
+  const extracted = {
+    modelRule: t.model_rule ?? '',
+    responseModel: t.response_model ?? '',
+    textRule: t.text_rule ?? '',
+    responseTextSha256Hex: t.response_text_sha256 ?? '',
+  };
+  return t.v === 3 ? buildV3Statement(fields, extracted) : buildV4Statement(fields, extracted, {
+    messageRule: t.message_rule ?? '',
+    contextRule: t.context_rule ?? '',
+    requestContext: t.request_context ?? '',
+  });
 }
 
 // 重建声明(用 proof 自报的字段值)→ 用绑定公钥验签;再核对收到的字节哈希 == 签名覆盖的响应体哈希。
@@ -246,6 +272,23 @@ function verifySignatureCheck(t: TeeProofWire, responseBody: Buffer): { check: T
   } catch (err) {
     return { sigValid: false, check: { name: '响应签名', ok: false, detail: `验签异常:${(err as Error).message}` } };
   }
+}
+
+// v4:规则不被认可就是失败 —— 与提取规则不同,整包哈希的含义取决于它。
+function turnCheck(t: TeeProofWire, sigValid: boolean): TeeCheck {
+  const name = '这一轮的范围';
+  if (!sigValid) return { name, ok: false, detail: '声明验签未通过,不可信' };
+  const accepted = ACCEPTED_TURN_RULES[t.upstream_host.toLowerCase()]?.[t.upstream_path];
+  if (!accepted || t.message_rule !== accepted.message || t.context_rule !== accepted.context) {
+    return { name, ok: false, detail: `签名里的消息规则不是本验证器对 ${t.upstream_host}${t.upstream_path} 认可的规则(可能漏掉了部分回答)` };
+  }
+  return {
+    name,
+    ok: true,
+    detail: t.request_context
+      ? `长连接上的一轮:请求只带新增内容,接在上游的回答 ${t.request_context} 之后(前文由上游保存,由那一轮自己的证明覆盖)`
+      : '长连接上的一轮:请求自带全部内容',
+  };
 }
 
 // v3:规则须是本验证器对该 host+path 认可的那条,再用同一规则从收到的响应里重算、与签名覆盖的值比对。
@@ -270,7 +313,8 @@ function answerChecks(t: TeeProofWire, responseBody: Buffer, sigValid: boolean):
     };
   }
   const checks: TeeCheck[] = [];
-  const mine = extractV3(responseBody, { model: t.model_rule, text: t.text_rule }, t.resp_content_type);
+  // v4 的 content-type 是握手响应的,回答固定是 SSE。
+  const mine = extractV3(responseBody, { model: t.model_rule, text: t.text_rule }, t.v === 4 ? 'text/event-stream' : t.resp_content_type);
   if (t.response_model) {
     summary.modelVerified = sigValid && mine.responseModel === t.response_model;
     checks.push({

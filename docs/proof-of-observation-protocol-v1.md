@@ -1,8 +1,8 @@
 # Proof-of-Observation Protocol, Version 1
 
 Status: **Draft Standard**
-Signing domains: `tee-exchange-v2`, `tee-exchange-v3` (§5.5)
-Wire versions: `2`, `3`
+Signing domains: `tee-exchange-v2`, `tee-exchange-v3` (§5.5), `tee-exchange-v4` (§5.6)
+Wire versions: `2`, `3`, `4`
 
 ## Abstract
 
@@ -114,7 +114,7 @@ threat model in full.
 
 ### 5.1 Canonical byte layout
 
-The `tee-exchange-v2` Exchange Statement is a UTF-8 octet string of exactly nine lines (v3 adds four, §5.5), each line —
+The `tee-exchange-v2` Exchange Statement is a UTF-8 octet string of exactly nine lines (v3 adds four, §5.5; v4 three more, §5.6), each line —
 **including the first (domain) line and the last** — terminated by a single LF
 (`0x0A`). There is no other whitespace, no CR, and no trailing octet after the
 final LF.
@@ -279,6 +279,65 @@ When the body is not `text/event-stream`, or there is no rule, the rule lines ar
 signed as supplied and both results are empty. Every v3 value is CR/LF-free by
 construction.
 
+### 5.6 Version 4: one turn on a WebSocket connection (Normative)
+
+A v4 Statement covers one **turn** on a WebSocket connection (RFC 6455) that the
+relay may use for many: one request message, then the upstream's answer to it. The
+Attester terminates TLS and makes the handshake request itself, so the signed host
+and path are the ones the connection was opened to. The relay is the WebSocket
+client; the Attester reads both directions and signs each turn on its own, with the
+nonce the relay announced for it.
+
+**Layout.** The domain is `tee-exchange-v4`. The next twelve lines are those of §5.5;
+three lines follow, each LF-terminated:
+
+```
+message-rule=<rule>\n
+context-rule=<rule>\n
+request-context=<value or empty>\n
+```
+
+A Verifier MUST treat a v4 Statement that does not parse as exactly sixteen
+LF-terminated lines in this order as a verification failure.
+
+- `http-method`, `http-status` and `resp-content-type` are those of the handshake:
+  `GET`, `101`, and usually empty.
+- `request-body-sha256` is the SHA-256 of the request message's payload, unmasked and
+  decompressed (RFC 7692).
+- `response-body-sha256` is the SHA-256 of the answer as server-sent events. Every
+  message that belongs to the answer becomes, in order,
+  `"event: " type LF "data: " payload LF LF`. These are the octets the user receives.
+  A payload with a CR or LF outside a JSON string escape has no such form; the turn is
+  not signed.
+- §5.5 extraction applies to those octets as `text/event-stream`.
+
+**Rules.** The relay supplies both when it opens the connection:
+
+```
+message-rule = "event=/" name ";send=" types [ ";skip=" types ] ";end=" types
+context-rule = "/" name
+types        = type *( "," type )     ; in "send" and "skip" a type may end in ".*": any with that start
+name, type   = 1*( ALPHA / DIGIT / "_" / "-" / "." )
+```
+
+- `event` names the top-level member that holds a message's type. A message whose type
+  `send` covers and `skip` does not belongs to the answer; other messages (quota or timing
+  notices) do not, and are not signed. The rule is signed, so a Verifier sees what it leaves
+  out.
+- `end` lists the types that end an answer. A turn without one is not signed.
+- `context-rule` names the top-level member of the request that says which earlier answer
+  it goes on from. `request-context` is its value, 1-128 octets of `%x21-7E`, or empty when
+  the request does not have the member, that is, carries everything itself. A non-empty
+  value means that the upstream already held the earlier part of the conversation; this
+  Statement covers only what the turn added, and that part is covered by the proofs of the
+  turns that made it.
+
+**What is not signed.** Once any of this fails, the Attester signs nothing more on the
+connection, while octets continue to flow: a message outside a turn, a second request
+in one turn, an answer before its request, a message that is not a JSON object, a type
+or context member given twice, a frame that violates RFC 6455 or RFC 7692, or an answer
+above 64 MiB.
+
 ## 6. Attestation Evidence
 
 Evidence is the TEE attestation that binds the Statement-signing key to attested
@@ -411,11 +470,12 @@ response stream) as a JSON object:
 }
 ```
 
-- `v` is `2` for a `tee-exchange-v2` Statement and `3` for `tee-exchange-v3`. A
-  Verifier MUST reject envelopes whose `v` it does not implement.
+- `v` is `2` for a `tee-exchange-v2` Statement, `3` for `tee-exchange-v3` and `4` for
+  `tee-exchange-v4`. A Verifier MUST reject envelopes whose `v` it does not implement.
 - A v3 envelope additionally carries `model_rule`, `response_model`, `text_rule`
   and `response_text_sha256` (each possibly empty) as reconstruction inputs for the
-  §5.5 lines.
+  §5.5 lines. A v4 envelope carries those and `message_rule`, `context_rule` and
+  `request_context`.
 - The fields `nonce`, `upstream_host`, `upstream_path`, `http_method`,
   `http_status`, `resp_content_type`, `request_body_sha256`,
   `response_body_sha256` are the **reconstruction inputs** for the §5 Statement,
@@ -517,9 +577,21 @@ A Verifier MAY report "model and answer text verified" when §8.1, §8.3-§8.5 a
 both checks of this section pass, even if §8.2 step 4 fails; it MUST then state
 that the full response body differs from the signed one.
 
+### 8.8 Verify the scope of a v4 turn
+
+For a v4 proof, after §8.1, §8.7 applies with the answer read as `text/event-stream`,
+and:
+
+12. The Verifier MUST hold its own table of accepted `message-rule` and `context-rule`
+    values keyed by signed `upstream-host` and `upstream-path`, and MUST require both to
+    equal the accepted rules exactly. On mismatch → **fail**: a relay could otherwise
+    choose a rule that leaves out part of the answer, and §8.2 step 4 would still pass.
+13. A Verifier SHOULD report a non-empty `request-context`. The user can match it with the
+    answer it names: that answer's own identifier, in the response with its own proof.
+
 ## 9. Versioning and Crypto Agility
 
-- The signing **domain string** (`tee-exchange-v2`, `tee-exchange-v3`) is the version and
+- The signing **domain string** (`tee-exchange-v2`, `-v3`, `-v4`) is the version and
   cross-protocol separator: it is the first line of every Statement, so a
   signature for one domain can never validate under another. Any change to the
   Statement layout, field set, normalization, or signature algorithm MUST change
@@ -540,7 +612,8 @@ assurance that:
 - The response body is the **verbatim, unaltered** output returned over a TLS
   session the Attester established **to the named `upstream_host`** (whose
   certificate the Attester validated), for the request whose body hashes to the
-  signed `request-body-sha256`.
+  signed `request-body-sha256`. The Attester itself fills in the HTTP `Host` with that
+  name, so a server that holds many cannot be asked for another.
 - The signing key is bound to an enclave whose image measurement (PCR0) matches a
   reproducible build of public source — i.e. the relay operator could not
   substitute arbitrary code in the signing path without changing PCR0 and
@@ -653,7 +726,9 @@ covers at least:
   broken JSON event; an unpaired surrogate; an invalid model value with an
   unterminated last event; rules for a second event format; and the JSON limits
   (127 levels and an underflowing number accepted, 128 levels and an overflowing
-  number rejected).
+  number rejected);
+- v4 (`cases_v4`): a turn that goes on from an earlier answer, with a message that does
+  not belong to the answer and one that `skip` leaves out; and a request that carries everything, answered by an error.
 
 A conforming implementation MUST, for every vector, produce a Statement whose
 octets equal the vector's expected octets exactly, and digests equal to the

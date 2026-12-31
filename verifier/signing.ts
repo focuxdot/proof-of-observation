@@ -1,8 +1,8 @@
-// 签名覆盖规范(v2 字段分解 + v3 模型 ID 与回答文字) —— the v2 / v3 signing statements.
+// 签名覆盖规范(v2 字段分解 + v3 模型 ID 与回答文字 + v4 WebSocket 上的一轮) —— the signing statements.
 //
 // 飞地(Rust `enclave/src/statement.rs`、`extract.rs`)、本文件(verifier)、浏览器(docs/tee-verify.html)
 // 三处必须**逐字节**产出同一份声明,否则验签必崩 —— 自证的承重墙。golden 向量锁死:`signing-vectors.json`
-// cases_v2 / cases_v3 + `signing-vectors.test.ts` + 飞地 `statement.rs` 的 golden 测试。
+// cases_v2 / cases_v3 / cases_v4 + `signing-vectors.test.ts` + 飞地 `statement.rs` 的 golden 测试。
 //
 // 路由/来源明文可还原、请求体/响应体各自哈希,一个 Ed25519 盖整份声明。
 //
@@ -106,9 +106,9 @@ export interface V3Extraction {
   responseTextSha256Hex: string;
 }
 
-export function buildV3Statement(f: V2StatementFields, x: V3Extraction): Buffer {
-  const lines = [
-    SIGNING_DOMAIN_V3,
+function extractedLines(domain: string, f: V2StatementFields, x: V3Extraction): string[] {
+  return [
+    domain,
     `nonce=${f.nonceB64}`,
     `upstream-host=${f.upstreamHost.toLowerCase()}`,
     `upstream-path=${pathWithoutQuery(f.upstreamPath)}`,
@@ -122,7 +122,39 @@ export function buildV3Statement(f: V2StatementFields, x: V3Extraction): Buffer 
     `text-rule=${x.textRule}`,
     `response-text-sha256=${x.responseTextSha256Hex}`,
   ];
-  return Buffer.from(lines.map((l) => `${l}\n`).join(''), 'utf8');
+}
+
+export function buildV3Statement(f: V2StatementFields, x: V3Extraction): Buffer {
+  return Buffer.from(extractedLines(SIGNING_DOMAIN_V3, f, x).map((l) => `${l}\n`).join(''), 'utf8');
+}
+
+// ---------------------------------------------------------------------------------------------
+// v4:WebSocket 连接上的一轮。前 13 行与 v3 相同(域名换成 v4),其中:
+//   http-method / http-status / resp-content-type 是握手的(GET、101、一般为空);
+//   request-body-sha256 是这一轮的请求消息;
+//   response-body-sha256 是回答:按 message-rule 属于回答的每条消息写成一个 SSE 事件
+//   `event: <type>\ndata: <原文>\n\n`,依次拼接,用户收到的就是这份字节。
+// 再接 3 行:
+//   message-rule=<规则>\n
+//   context-rule=<规则>\n
+//   request-context=<请求接在哪条回答后面,空=请求自带全部内容>\n
+// 规则语法见 enclave/src/ws_turn.rs。
+
+export const SIGNING_DOMAIN_V4 = 'tee-exchange-v4';
+
+export interface V4Turn {
+  messageRule: string;
+  contextRule: string;
+  requestContext: string;
+}
+
+export function buildV4Statement(f: V2StatementFields, x: V3Extraction, t: V4Turn): Buffer {
+  return Buffer.from([
+    ...extractedLines(SIGNING_DOMAIN_V4, f, x),
+    `message-rule=${t.messageRule}`,
+    `context-rule=${t.contextRule}`,
+    `request-context=${t.requestContext}`,
+  ].map((l) => `${l}\n`).join(''), 'utf8');
 }
 
 // 规则语法(每字节 %x21-7E,最长 256 字节):

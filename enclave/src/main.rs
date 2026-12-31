@@ -26,8 +26,17 @@ mod egress_rustls_aws_lc;
 mod h2_client;
 use attest::body_decode::{self, BodyDecoder, Coding};
 use attest::extract::{Extracted, Extractor};
-use attest::statement::{build_v3_statement, path_no_query, statement_base, StatementFields, DOMAIN_V2};
+use attest::frame::{read_frame, write_frame, ERR, REQ_BODY, REQ_HEAD, RESP_CHUNK, RESP_HEAD, RESP_TRAILER, STATS};
+use attest::http1::{
+    build_request_head_ordered, build_request_head_unordered, find, no_crlf, parse_headers,
+    parse_headers_ordered, read_until_headers, valid_headers_ordered,
+};
+use attest::statement::{
+    build_v3_statement, build_v4_statement, hex, path_no_query, statement_base, StatementFields, DOMAIN_V2,
+};
 use attest::tls_profile;
+use attest::ws_session::{self, Session};
+use attest::ws_turn::{parse_rules, Rules, Turns};
 
 trait ReadWrite: Read + Write {}
 impl<T: Read + Write + ?Sized> ReadWrite for T {}
@@ -40,7 +49,6 @@ const VMADDR_CID_ANY: u32 = 0xFFFF_FFFF;
 const PARENT_CID: u32 = 3;
 const PORT: u32 = 5005;
 
-const MAX_HEAD: usize = 64 * 1024;
 const MAX_RESP: usize = 64 * 1024 * 1024;
 const MAX_REQ_HEAD: usize = 1024 * 1024;
 const MAX_REQ_FRAME: usize = 100 * 1024 * 1024;
@@ -52,15 +60,10 @@ const ADMIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 const N_WORKERS: usize = 384;
 const QUEUE_CAP: usize = 256;
+/// WebSocket connections open at once; each has threads of its own, outside the workers.
+const MAX_WEBSOCKETS: usize = 256;
 const METRICS_PORT: u32 = 5006;
 
-const REQ_HEAD: u8 = 0x01;
-const REQ_BODY: u8 = 0x02;
-const RESP_HEAD: u8 = 0x10;
-const RESP_CHUNK: u8 = 0x11;
-const RESP_TRAILER: u8 = 0x12;
-const STATS: u8 = 0x20;
-const ERR: u8 = 0x1f;
 pub(crate) const UPSTREAM_RESPONSE_STATUS_MISSING_CODE: &str = "upstream_response_status_missing";
 
 fn upstream_response_status_missing(message: impl AsRef<str>) -> String {
@@ -123,6 +126,15 @@ struct ReqHead {
     statement_version: Option<u32>,
     #[serde(default)]
     extract: Option<ExtractSpec>,
+    // The upstream request opens a WebSocket connection with these rules (ws_turn.rs).
+    #[serde(default)]
+    websocket: Option<WebSocketSpec>,
+}
+
+#[derive(Deserialize)]
+struct WebSocketSpec {
+    message_rule: String,
+    context_rule: String,
 }
 
 /// Extraction rules chosen by the parent for this request (grammar in extract.rs).
@@ -138,31 +150,6 @@ impl ReqHead {
     fn v3(&self) -> bool {
         self.statement_version == Some(3)
     }
-}
-
-fn read_frame<R: Read>(r: &mut R, max: usize) -> std::io::Result<(u8, Vec<u8>)> {
-    let mut hdr = [0u8; 5];
-    r.read_exact(&mut hdr)?;
-    let t = hdr[0];
-    let n = u32::from_be_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]) as usize;
-    if n > max {
-        return Err(std::io::Error::new(
-            ErrorKind::InvalidData,
-            "请求帧超过上限",
-        ));
-    }
-    let mut buf = vec![0u8; n];
-    r.read_exact(&mut buf)?;
-    Ok((t, buf))
-}
-
-fn write_frame<W: Write>(w: &mut W, t: u8, data: &[u8]) -> std::io::Result<()> {
-    let mut hdr = [0u8; 5];
-    hdr[0] = t;
-    hdr[1..].copy_from_slice(&(data.len() as u32).to_be_bytes());
-    w.write_all(&hdr)?;
-    w.write_all(data)?;
-    Ok(())
 }
 
 struct AttestedH2Sink<'a> {
@@ -210,25 +197,6 @@ impl h2_client::H2ResponseSink for AttestedH2Sink<'_> {
             write_frame(control, RESP_CHUNK, bytes).map_err(|e| format!("写 h2 RESP_CHUNK: {e}"))
         })
     }
-}
-
-fn hex(b: &[u8]) -> String {
-    let mut s = String::with_capacity(b.len() * 2);
-    for x in b {
-        s.push_str(&format!("{:02x}", x));
-    }
-    s
-}
-
-fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || hay.len() < needle.len() {
-        return None;
-    }
-    (0..=hay.len() - needle.len()).find(|&i| &hay[i..i + needle.len()] == needle)
-}
-
-fn no_crlf(s: &str) -> bool {
-    !s.bytes().any(|b| b == b'\r' || b == b'\n')
 }
 
 /// What the enclave does with the upstream response body: decode it (v3, when the upstream
@@ -330,182 +298,6 @@ fn response_coding(head: &ReqHead, content_encoding: Option<&str>) -> Result<Opt
         return Ok(None);
     }
     body_decode::parse_content_encoding(content_encoding)
-}
-
-/// Validate the caller-provided ordered header template: each item must be exactly
-/// [name, value]; any malformed item yields None (caller falls back to the map path).
-fn parse_headers_ordered(v: &Option<Vec<Vec<String>>>) -> Option<Vec<(String, String)>> {
-    let arr = v.as_ref()?;
-    let mut out = Vec::with_capacity(arr.len());
-    for pair in arr {
-        if pair.len() != 2 {
-            return None;
-        }
-        out.push((pair[0].clone(), pair[1].clone()));
-    }
-    Some(out)
-}
-
-/// Assemble the HTTP/1.1 request head verbatim from the ordered template
-/// (exact order and case, no sorting, no lowercasing). The `authorization` slot is
-/// filled from the token as Bearer when present; otherwise a non-empty raw value is
-/// preserved for provider-specific schemes such as Zhipu's bare API key. The
-/// `content-length` slot is filled with the actual body length. `transfer-encoding`
-/// is stripped. Safety net: if the template omits host / content-length they are
-/// appended so the request stays well-formed. `connection` is NOT hard-coded here —
-/// it is carried by the template when provided.
-fn build_request_head_ordered(
-    norm_method: &str,
-    path: &str,
-    host: &str,
-    ordered: &[(String, String)],
-    token: Option<&str>,
-    body_len: usize,
-) -> String {
-    let mut s = format!("{} {} HTTP/1.1\r\n", norm_method, path);
-    let mut host_seen = false;
-    let mut clen_seen = false;
-    for (k, v) in ordered {
-        if k.eq_ignore_ascii_case("authorization") {
-            if let Some(t) = token {
-                s.push_str(&format!("{}: Bearer {}\r\n", k, t));
-            } else if !v.is_empty() {
-                s.push_str(&format!("{}: {}\r\n", k, v));
-            }
-        } else if k.eq_ignore_ascii_case("content-length") {
-            s.push_str(&format!("{}: {}\r\n", k, body_len));
-            clen_seen = true;
-        } else if k.eq_ignore_ascii_case("transfer-encoding") {
-            // strip: a fixed-length body must not carry TE (matches the map path)
-        } else {
-            if k.eq_ignore_ascii_case("host") {
-                host_seen = true;
-            }
-            s.push_str(&format!("{}: {}\r\n", k, v));
-        }
-    }
-    if !host_seen {
-        s.push_str(&format!("host: {}\r\n", host));
-    }
-    if !clen_seen {
-        s.push_str(&format!("content-length: {}\r\n", body_len));
-    }
-    s.push_str("\r\n");
-    s
-}
-
-/// Assemble the legacy map-path HTTP/1.1 head. Header iteration order remains
-/// the BTreeMap order supplied by the caller. Bearer token injection wins over
-/// any raw authorization value; without a token, a non-empty raw value is kept.
-fn build_request_head_unordered(
-    norm_method: &str,
-    path: &str,
-    host: &str,
-    headers: &BTreeMap<String, String>,
-    token: Option<&str>,
-    body_len: usize,
-) -> String {
-    let mut req = format!("{} {} HTTP/1.1\r\n", norm_method, path);
-    req.push_str(&format!("host: {}\r\n", host));
-    for (k, v) in headers {
-        let lk = k.to_lowercase();
-        if lk == "authorization" {
-            if token.is_none() && !v.is_empty() {
-                req.push_str(&format!("{}: {}\r\n", k, v));
-            }
-            continue;
-        }
-        if lk == "host"
-            || lk == "content-length"
-            || lk == "connection"
-            || lk == "transfer-encoding"
-            || lk == "te"
-            || lk == "trailer"
-            || lk == "upgrade"
-            || lk == "proxy-connection"
-            || lk == "keep-alive"
-        {
-            continue;
-        }
-        req.push_str(&format!("{}: {}\r\n", k, v));
-    }
-    if let Some(tok) = token {
-        req.push_str(&format!("authorization: Bearer {}\r\n", tok));
-    }
-    req.push_str(&format!("content-length: {}\r\n", body_len));
-    req.push_str("connection: close\r\n\r\n");
-    req
-}
-
-struct Headers {
-    status: u16,
-    content_type: Option<String>,
-    chunked: bool,
-    content_length: Option<usize>,
-    headers: BTreeMap<String, String>,
-}
-
-fn parse_headers(head: &[u8]) -> Result<Headers, String> {
-    let s = String::from_utf8_lossy(head);
-    let mut lines = s.split("\r\n");
-    let status: u16 = lines
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|s| s.parse().ok())
-        .ok_or("状态行解析失败")?;
-    let mut content_type = None;
-    let mut chunked = false;
-    let mut content_length = None;
-    let mut headers: BTreeMap<String, String> = BTreeMap::new();
-    for line in lines {
-        if let Some(idx) = line.find(':') {
-            let k = line[..idx].trim().to_lowercase();
-            let v = line[idx + 1..].trim().to_string();
-            match k.as_str() {
-                "content-type" => content_type = Some(v.clone()),
-                "transfer-encoding" if v.to_lowercase().contains("chunked") => chunked = true,
-                "content-length" => content_length = v.parse().ok(),
-                _ => {}
-            }
-            match headers.get_mut(&k) {
-                Some(existing) => {
-                    existing.push_str(", ");
-                    existing.push_str(&v);
-                }
-                None => {
-                    headers.insert(k, v);
-                }
-            }
-        }
-    }
-    Ok(Headers {
-        status,
-        content_type,
-        chunked,
-        content_length,
-        headers,
-    })
-}
-
-fn read_until_headers<R: Read + ?Sized>(tls: &mut R) -> Result<(Vec<u8>, Vec<u8>), String> {
-    let mut buf = Vec::new();
-    let mut tmp = [0u8; 4096];
-    loop {
-        if let Some(pos) = find(&buf, b"\r\n\r\n") {
-            let leftover = buf[pos + 4..].to_vec();
-            buf.truncate(pos);
-            return Ok((buf, leftover));
-        }
-        if buf.len() > MAX_HEAD {
-            return Err("响应头超过上限".into());
-        }
-        match tls.read(&mut tmp) {
-            Ok(0) => return Err("读响应头时连接关闭".into()),
-            Ok(n) => buf.extend_from_slice(&tmp[..n]),
-            Err(ref e) if e.kind() == ErrorKind::UnexpectedEof => return Err("读响应头 EOF".into()),
-            Err(e) => return Err(format!("读响应头失败: {}", e)),
-        }
-    }
 }
 
 fn stream_chunked<R: Read + ?Sized, F: FnMut(&[u8]) -> Result<(), String>>(
@@ -655,60 +447,47 @@ fn attest(fd: i32, lock: &Mutex<()>, spki: &[u8], nonce: &[u8]) -> Result<Vec<u8
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn write_attested_trailer(
-    s: &mut VsockStream,
-    sk: &SigningKey,
-    spki: &[u8],
-    nsm_fd: i32,
-    nsm_lock: &Mutex<()>,
-    m: &Metrics,
-    head: &ReqHead,
-    nonce_bytes: &[u8],
-    norm_method: &str,
-    status: u16,
-    content_type: &str,
-    req_body_hex: &str,
-    resp_body_hex: &str,
+/// Signs the statement and returns the trailer that carries it. `turn` is set for a v4 statement:
+/// the rules of the WebSocket connection and the request's context value.
+fn attested_trailer(
+    ctx: &Ctx,
+    fields: &StatementFields,
     extracted: Option<&Extracted>,
-) -> Result<(), String> {
-    if !no_crlf(content_type) {
+    turn: Option<(&Rules, &str)>,
+) -> Result<String, String> {
+    if !no_crlf(fields.resp_content_type) {
         return Err("上游 content-type 含非法 CR/LF".into());
     }
-    let norm_host = head.upstream.host.to_lowercase();
-    let norm_path = path_no_query(&head.upstream.path).to_string();
-    let fields = StatementFields {
-        nonce_b64: &head.nonce,
-        upstream_host: &norm_host,
-        upstream_path: &norm_path,
-        http_method: norm_method,
-        http_status: status,
-        resp_content_type: content_type,
-        request_body_sha256_hex: req_body_hex,
-        response_body_sha256_hex: resp_body_hex,
+    let nonce = B64
+        .decode(fields.nonce_b64)
+        .map_err(|e| format!("nonce base64: {}", e))?;
+    let (version, statement) = match (extracted, turn) {
+        (Some(x), Some((rules, context))) => (
+            4,
+            build_v4_statement(fields, x, &rules.message_rule, &rules.context_rule, context),
+        ),
+        (Some(x), None) => (3, build_v3_statement(fields, x)),
+        (None, _) => (2, statement_base(DOMAIN_V2, fields).into_bytes()),
     };
-    let statement = match extracted {
-        Some(x) => build_v3_statement(&fields, x),
-        None => statement_base(DOMAIN_V2, &fields).into_bytes(),
-    };
-    let sig = sk.sign(&statement).to_bytes();
+    let sig = ctx.sk.sign(&statement).to_bytes();
     let t_nsm = Instant::now();
-    let doc = attest(nsm_fd, nsm_lock, spki, nonce_bytes)?;
-    m.nsm_ns_total
+    let doc = attest(ctx.nsm_fd, &ctx.nsm_lock, &ctx.spki, &nonce)?;
+    ctx.m
+        .nsm_ns_total
         .fetch_add(t_nsm.elapsed().as_nanos() as u64, Ordering::Relaxed);
-    m.nsm_calls.fetch_add(1, Ordering::Relaxed);
+    ctx.m.nsm_calls.fetch_add(1, Ordering::Relaxed);
     let mut trailer = json!({
-        "v": if extracted.is_some() { 3 } else { 2 },
+        "v": version,
         "alg": "ed25519",
-        "public_key": B64.encode(spki),
-        "nonce": head.nonce,
-        "upstream_host": norm_host,
-        "upstream_path": norm_path,
-        "http_method": norm_method,
-        "http_status": status,
-        "resp_content_type": content_type,
-        "request_body_sha256": req_body_hex,
-        "response_body_sha256": resp_body_hex,
+        "public_key": B64.encode(ctx.spki.as_slice()),
+        "nonce": fields.nonce_b64,
+        "upstream_host": fields.upstream_host,
+        "upstream_path": fields.upstream_path,
+        "http_method": fields.http_method,
+        "http_status": fields.http_status,
+        "resp_content_type": fields.resp_content_type,
+        "request_body_sha256": fields.request_body_sha256_hex,
+        "response_body_sha256": fields.response_body_sha256_hex,
         "signature": B64.encode(sig),
         "attestation": B64.encode(&doc),
     });
@@ -718,18 +497,125 @@ fn write_attested_trailer(
         trailer["text_rule"] = json!(x.text_rule);
         trailer["response_text_sha256"] = json!(x.response_text_sha256);
     }
-    write_frame(s, RESP_TRAILER, trailer.to_string().as_bytes())
-        .map_err(|e| format!("写 RESP_TRAILER: {e}"))
+    if let Some((rules, context)) = turn {
+        trailer["message_rule"] = json!(rules.message_rule);
+        trailer["context_rule"] = json!(rules.context_rule);
+        trailer["request_context"] = json!(context);
+    }
+    Ok(trailer.to_string())
 }
 
+#[allow(clippy::too_many_arguments)]
+fn write_attested_trailer(
+    s: &mut VsockStream,
+    ctx: &Ctx,
+    head: &ReqHead,
+    norm_method: &str,
+    status: u16,
+    content_type: &str,
+    req_body_hex: &str,
+    resp_body_hex: &str,
+    extracted: Option<&Extracted>,
+) -> Result<(), String> {
+    let fields = StatementFields {
+        nonce_b64: &head.nonce,
+        upstream_host: &head.upstream.host.to_lowercase(),
+        upstream_path: path_no_query(&head.upstream.path),
+        http_method: norm_method,
+        http_status: status,
+        resp_content_type: content_type,
+        request_body_sha256_hex: req_body_hex,
+        response_body_sha256_hex: resp_body_hex,
+    };
+    let trailer = attested_trailer(ctx, &fields, extracted, None)?;
+    write_frame(s, RESP_TRAILER, trailer.as_bytes()).map_err(|e| format!("写 RESP_TRAILER: {e}"))
+}
+
+/// An open WebSocket connection and the request that opened it.
+struct WebSocket {
+    head: ReqHead,
+    content_type: String,
+    session: Session<VsockStream, VsockStream>,
+}
+
+impl WebSocket {
+    fn open(
+        control: &mut VsockStream,
+        head: ReqHead,
+        tls: rustls::StreamOwned<ClientConnection, VsockStream>,
+    ) -> Result<Option<WebSocket>, String> {
+        let alpn = tls.conn.alpn_protocol();
+        if !matches!(alpn, None | Some(b"http/1.1")) {
+            return Err(format!("websocket upstream negotiated {alpn:?}"));
+        }
+        let spec = head.websocket.as_ref().expect("caller checked");
+        let rules = parse_rules(&spec.message_rule, &spec.context_rule).ok_or("websocket rules")?;
+        let headers = parse_headers_ordered(&head.upstream.headers_ordered)
+            .ok_or("websocket needs headersOrdered")?;
+        let request = build_request_head_ordered(
+            "GET",
+            &head.upstream.path,
+            &head.upstream.host,
+            &headers,
+            head.token.as_deref(),
+            None,
+        );
+        let extract = head.extract.as_ref();
+        let turns = Turns::new(
+            rules,
+            extract.and_then(|e| e.model.clone()),
+            extract.and_then(|e| e.text.clone()),
+        );
+        let session = ws_session::open(control, tls, &request, turns)?;
+        Ok(session.map(|(session, content_type)| WebSocket {
+            head,
+            content_type,
+            session,
+        }))
+    }
+
+    fn run(self, ctx: &Ctx) -> Result<(), String> {
+        let host = self.head.upstream.host.to_lowercase();
+        let path = path_no_query(&self.head.upstream.path);
+        self.session.run(|rules, turn| {
+            let fields = StatementFields {
+                nonce_b64: &turn.nonce,
+                upstream_host: &host,
+                upstream_path: path,
+                http_method: "GET",
+                http_status: 101,
+                resp_content_type: &self.content_type,
+                request_body_sha256_hex: &turn.request_sha256,
+                response_body_sha256_hex: &turn.response_sha256,
+            };
+            ctx.m.websocket_turns.fetch_add(1, Ordering::Relaxed);
+            attested_trailer(ctx, &fields, Some(&turn.extracted), Some((rules, &turn.request_context)))
+        })
+    }
+}
+
+/// Runs the connection on a thread of its own.
+fn detach(websocket: WebSocket, ctx: &Arc<Ctx>) {
+    let ctx = Arc::clone(ctx);
+    let spawned = thread::Builder::new().name("websocket".into()).spawn(move || {
+        bump_max(ctx.m.websockets.fetch_add(1, Ordering::Relaxed) + 1, &ctx.m.websockets_max);
+        match catch_unwind(AssertUnwindSafe(|| websocket.run(&ctx))) {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => eprintln!("websocket error: {e}"),
+            Err(_) => eprintln!("websocket panicked (caught)"),
+        }
+        ctx.m.websockets.fetch_sub(1, Ordering::Relaxed);
+    });
+    if let Err(e) = spawned {
+        eprintln!("起 websocket 线程失败（非致命）: {e}");
+    }
+}
+
+/// Returns the WebSocket connection when the request opened one; it goes on after the handshake.
 fn handle(
     s: &mut VsockStream,
-    sk: &SigningKey,
-    spki: &[u8],
-    nsm_fd: i32,
-    nsm_lock: &Mutex<()>,
-    m: &Metrics,
-) -> Result<(), String> {
+    ctx: &Ctx,
+) -> Result<Option<WebSocket>, String> {
     let (t1, head_buf) = read_frame(s, MAX_REQ_HEAD).map_err(|e| format!("读 HEAD 帧: {}", e))?;
     if t1 != REQ_HEAD {
         return Err(format!("期望 REQ_HEAD，收到 {:#x}", t1));
@@ -746,8 +632,7 @@ fn handle(
         hh.update(&body);
         hex(&hh.finalize())
     };
-    let nonce_bytes = B64
-        .decode(head.nonce.as_bytes())
+    B64.decode(head.nonce.as_bytes())
         .map_err(|e| format!("nonce base64: {}", e))?;
 
     if !no_crlf(&head.upstream.host)
@@ -761,6 +646,9 @@ fn handle(
             return Err("请求头含非法 CR/LF".into());
         }
     }
+    if !valid_headers_ordered(&head.upstream.headers_ordered) {
+        return Err("请求头含非法 CR/LF".into());
+    }
     if let Some(tok) = &head.token {
         if !no_crlf(tok) {
             return Err("token 含非法 CR/LF".into());
@@ -768,6 +656,17 @@ fn handle(
     }
 
     let profile = decode_profile(&head);
+    if head.websocket.is_some() {
+        if profile.as_ref().map(|p| p.stack) != Some(tls_profile::Stack::RustlsAwsLc)
+            || head.upstream.method != "GET"
+            || !body.is_empty()
+        {
+            return Err("unsupported websocket request".into());
+        }
+        if ctx.m.websockets.load(Ordering::Relaxed) >= MAX_WEBSOCKETS {
+            return Err("too many websockets".into());
+        }
+    }
     let seed = head.tls_seed.as_deref().and_then(|s| B64.decode(s).ok());
     let sock = VsockStream::connect(&VsockAddr::new(PARENT_CID, head.egress_port))
         .map_err(|e| format!("连 vsock-proxy 失败: {}", e))?;
@@ -782,6 +681,9 @@ fn handle(
             tls.conn
                 .complete_io(&mut tls.sock)
                 .map_err(|e| format!("rustls/aws-lc handshake: {e}"))?;
+        }
+        if head.websocket.is_some() {
+            return WebSocket::open(s, head, tls);
         }
         if tls.conn.alpn_protocol() != Some(b"h2") {
             return Err(format!(
@@ -833,17 +735,13 @@ fn handle(
             })?;
             (response, resp_body_hex, extracted, sink.content_type)
         };
-        m.resp_bytes_total
+        ctx.m
+            .resp_bytes_total
             .fetch_add(response.body_bytes as u64, Ordering::Relaxed);
         write_attested_trailer(
             s,
-            sk,
-            spki,
-            nsm_fd,
-            nsm_lock,
-            m,
+            ctx,
             &head,
-            &nonce_bytes,
             &norm_method,
             response.status,
             &content_type,
@@ -851,7 +749,7 @@ fn handle(
             &resp_body_hex,
             extracted.as_ref(),
         )?;
-        return Ok(());
+        return Ok(None);
     }
     let mut tls: Box<dyn ReadWrite> = match profile.as_ref().map(|p| p.stack) {
         Some(tls_profile::Stack::Boring) => Box::new(
@@ -902,7 +800,7 @@ fn handle(
             &head.upstream.host,
             &ordered,
             head.token.as_deref(),
-            body.len(),
+            Some(body.len()),
         ),
         None => build_request_head_unordered(
             &norm_method,
@@ -966,25 +864,22 @@ fn handle(
         }
         response_body.finish(&mut emit)?
     };
-    m.resp_bytes_total
+    ctx.m
+        .resp_bytes_total
         .fetch_add(streamed as u64, Ordering::Relaxed);
 
     write_attested_trailer(
         s,
-        sk,
-        spki,
-        nsm_fd,
-        nsm_lock,
-        m,
+        ctx,
         &head,
-        &nonce_bytes,
         &norm_method,
         h.status,
         &content_type,
         &req_body_hex,
         &resp_body_hex,
         extracted.as_ref(),
-    )
+    )?;
+    Ok(None)
 }
 
 #[derive(Default)]
@@ -1002,6 +897,9 @@ struct Metrics {
     nsm_ns_total: AtomicU64,
     nsm_calls: AtomicU64,
     resp_bytes_total: AtomicU64,
+    websockets: AtomicUsize,
+    websockets_max: AtomicUsize,
+    websocket_turns: AtomicU64,
 }
 
 impl Metrics {
@@ -1036,6 +934,9 @@ impl Metrics {
             "avg_nsm_ms": avg_nsm_ms,
             "nsm_calls": nc,
             "resp_bytes_total": self.resp_bytes_total.load(r),
+            "websockets": self.websockets.load(r),
+            "websockets_max": self.websockets_max.load(r),
+            "websocket_turns": self.websocket_turns.load(r),
         })
         .to_string()
     }
@@ -1073,24 +974,18 @@ fn worker(rx: Arc<Mutex<Receiver<VsockStream>>>, ctx: Arc<Ctx>) {
 
         s.set_read_timeout(Some(CONTROL_IO_TIMEOUT)).ok();
         s.set_write_timeout(Some(CONTROL_IO_TIMEOUT)).ok();
-        let res = catch_unwind(AssertUnwindSafe(|| {
-            handle(
-                &mut s,
-                &ctx.sk,
-                &ctx.spki,
-                ctx.nsm_fd,
-                &ctx.nsm_lock,
-                &ctx.m,
-            )
-        }));
+        let res = catch_unwind(AssertUnwindSafe(|| handle(&mut s, &ctx)));
 
         ctx.m
             .handle_ns_total
             .fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
         ctx.m.in_flight.fetch_sub(1, Ordering::Relaxed);
         match res {
-            Ok(Ok(())) => {
+            Ok(Ok(websocket)) => {
                 ctx.m.completed.fetch_add(1, Ordering::Relaxed);
+                if let Some(websocket) = websocket {
+                    detach(websocket, &ctx);
+                }
             }
             Ok(Err(e)) => {
                 ctx.m.failed.fetch_add(1, Ordering::Relaxed);
@@ -1275,128 +1170,6 @@ mod response_stream_tests {
         .expect("close-delimited body can end at EOF");
 
         assert_eq!(out, b"abcdef");
-    }
-}
-
-// Ordered outgoing headers: emitted verbatim in the given order and case.
-#[cfg(test)]
-mod ordered_headers {
-    use super::{build_request_head_ordered, build_request_head_unordered, parse_headers_ordered};
-    use std::collections::BTreeMap;
-
-    fn s(x: &str) -> String {
-        x.to_string()
-    }
-
-    #[test]
-    fn ordered_emit_preserves_order_case_and_fills_sentinels() {
-        let ordered = vec![
-            (s("Accept"), s("application/json")),
-            (s("Authorization"), s("")), // empty sentinel -> filled from token
-            (s("User-Agent"), s("example-client/1.0")),
-            (s("Connection"), s("keep-alive")),
-            (s("Host"), s("api.example.com")),
-            (s("Content-Length"), s("")), // empty sentinel -> filled with body_len
-        ];
-        let text = build_request_head_ordered(
-            "POST",
-            "/v1/messages?beta=true",
-            "fallback",
-            &ordered,
-            Some("tok123"),
-            2,
-        );
-        let head = text.split("\r\n\r\n").next().unwrap();
-        let lines: Vec<&str> = head.split("\r\n").collect();
-        assert_eq!(lines[0], "POST /v1/messages?beta=true HTTP/1.1");
-        assert_eq!(
-            lines[1..].to_vec(),
-            vec![
-                "Accept: application/json",
-                "Authorization: Bearer tok123",
-                "User-Agent: example-client/1.0",
-                "Connection: keep-alive", // not connection: close
-                "Host: api.example.com",
-                "Content-Length: 2",
-            ]
-        );
-        assert!(text.ends_with("\r\n\r\n")); // head only; body written by caller
-        assert_eq!(text.matches("Content-Length").count(), 1);
-    }
-
-    #[test]
-    fn ordered_emit_strips_te_and_backfills_missing_host_and_clen() {
-        let ordered = vec![
-            (s("Accept"), s("application/json")),
-            (s("transfer-encoding"), s("chunked")), // stripped
-        ];
-        let text = build_request_head_ordered("POST", "/x", "host.example", &ordered, None, 3);
-        assert!(!text.to_lowercase().contains("transfer-encoding"));
-        assert!(text.contains("host: host.example\r\n")); // backfilled
-        assert!(text.contains("content-length: 3\r\n")); // backfilled
-        assert!(!text.to_lowercase().contains("authorization")); // no token -> omitted
-    }
-
-    #[test]
-    fn ordered_emit_preserves_raw_authorization_without_token() {
-        let text = build_request_head_ordered(
-            "GET",
-            "/api/monitor/usage/quota/limit",
-            "open.bigmodel.cn",
-            &[(s("Authorization"), s("bare-zhipu-key"))],
-            None,
-            0,
-        );
-        assert!(text.contains("Authorization: bare-zhipu-key\r\n"));
-        assert!(!text.contains("Bearer bare-zhipu-key"));
-    }
-
-    #[test]
-    fn unordered_emit_preserves_raw_authorization_without_token() {
-        let headers = BTreeMap::from([(s("authorization"), s("bare-zhipu-key"))]);
-        let text = build_request_head_unordered(
-            "GET",
-            "/api/monitor/usage/quota/limit",
-            "open.bigmodel.cn",
-            &headers,
-            None,
-            0,
-        );
-        assert!(text.contains("authorization: bare-zhipu-key\r\n"));
-        assert!(!text.contains("Bearer bare-zhipu-key"));
-    }
-
-    #[test]
-    fn token_overrides_raw_authorization() {
-        let text = build_request_head_ordered(
-            "GET",
-            "/x",
-            "host.example",
-            &[(s("Authorization"), s("must-not-leak"))],
-            Some("oauth-token"),
-            0,
-        );
-        assert!(text.contains("Authorization: Bearer oauth-token\r\n"));
-        assert!(!text.contains("must-not-leak"));
-    }
-
-    #[test]
-    fn parse_headers_ordered_preserves_order() {
-        let v = Some(vec![
-            vec![s("B-Header"), s("1")],
-            vec![s("a-header"), s("2")],
-        ]);
-        assert_eq!(
-            parse_headers_ordered(&v).unwrap(),
-            vec![(s("B-Header"), s("1")), (s("a-header"), s("2"))]
-        );
-    }
-
-    #[test]
-    fn parse_headers_ordered_rejects_malformed_and_missing() {
-        assert!(parse_headers_ordered(&None).is_none());
-        assert!(parse_headers_ordered(&Some(vec![vec![s("only-one")]])).is_none());
-        assert!(parse_headers_ordered(&Some(vec![vec![s("a"), s("b"), s("c")]])).is_none());
     }
 }
 

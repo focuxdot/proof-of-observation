@@ -1,12 +1,12 @@
-// CI guard: docs/tee-verify.html carries its own browser implementation of the v3 statement and
-// of rule-driven extraction. Check both against the golden vectors shared with verifier/signing.ts
+// CI guard: docs/tee-verify.html carries its own browser implementation of the v3 and v4 statements
+// and of rule-driven extraction. Check both against the golden vectors shared with verifier/signing.ts
 // and the enclave (enclave/src/statement.rs, extract.rs).
 
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { ACCEPTED_EXTRACT_RULES } from './tee-verify-core.ts';
+import { ACCEPTED_EXTRACT_RULES, ACCEPTED_TURN_RULES } from './tee-verify-core.ts';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const html = readFileSync(join(root, 'docs/tee-verify.html'), 'utf8');
@@ -25,12 +25,14 @@ const page = new Function(
     grab(/const concat = \(a\)=>\{[^\n]*\};/),
     grab(/function pathNoQuery\(p\)\{[^}]*\}/),
     grab(/\/\/ <v3-extract>[\s\S]*?\/\/ <\/v3-extract>/),
-    'return { buildV3Statement, extractV3, ACCEPTED_EXTRACT_RULES };',
+    'return { buildV3Statement, buildV4Statement, extractV3, ACCEPTED_EXTRACT_RULES, ACCEPTED_TURN_RULES };',
   ].join('\n'),
 )() as {
   buildV3Statement: (t: Record<string, unknown>) => Uint8Array;
+  buildV4Statement: (t: Record<string, unknown>) => Uint8Array;
   extractV3: (body: Uint8Array, rules: { model: string | null; text: string | null }, ct: string) => Promise<Extraction>;
   ACCEPTED_EXTRACT_RULES: unknown;
+  ACCEPTED_TURN_RULES: unknown;
 };
 
 const fx = JSON.parse(readFileSync(join(root, 'enclave/signing-vectors.json'), 'utf8')) as {
@@ -90,7 +92,15 @@ describe('docs/tee-verify.html v3 statement and extraction == golden', () => {
     });
   }
 
+  for (const c of (fx as unknown as { cases_v4: Array<Record<string, any>> }).cases_v4) {
+    it(c.name, () => {
+      const statement = page.buildV4Statement({ ...c, ...c.expected, nonce: c.nonce_b64 });
+      expect(Buffer.from(statement).toString('utf8')).toBe(c.expected.statement);
+    });
+  }
+
   it('accepts the same rules as the CLI verifier', () => {
     expect(page.ACCEPTED_EXTRACT_RULES).toEqual(ACCEPTED_EXTRACT_RULES);
+    expect(page.ACCEPTED_TURN_RULES).toEqual(ACCEPTED_TURN_RULES);
   });
 });

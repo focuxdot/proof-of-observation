@@ -1,4 +1,4 @@
-// 生成 signing-vectors.json —— 用 signing.ts 算出每个固定输入的「标准答案」并冻结入库(v2 字段分解 + v3 型号与回答文字)。
+// 生成 signing-vectors.json —— 用 signing.ts 算出每个固定输入的「标准答案」并冻结入库(v2 字段分解 + v3 型号与回答文字 + v4 WebSocket 上的一轮)。
 //
 //   npx tsx signing-vectors.gen.ts
 //
@@ -11,7 +11,10 @@
 import { writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { buildV3Statement, computeV2SigningMaterial, extractV3, sha256, SIGNING_DOMAIN_V2, SIGNING_DOMAIN_V3 } from './signing.ts';
+import {
+  buildV3Statement, buildV4Statement, computeV2SigningMaterial, extractV3, sha256,
+  SIGNING_DOMAIN_V2, SIGNING_DOMAIN_V3, SIGNING_DOMAIN_V4,
+} from './signing.ts';
 
 const b = (s: string) => Buffer.from(s, 'utf8').toString('base64');
 // 16 字节 ASCII → 合法 base64 nonce（签名把 nonce 的 base64 串原样拼进声明，这里取真实的 16B）
@@ -276,6 +279,76 @@ const outV3 = casesV3.map((c) => {
   };
 });
 
+// v4:WebSocket 连接上的一轮。messages 是上游依次发来的消息原文;属于回答的写成 SSE 事件,response_body_b64 是拼好的结果。
+const MESSAGE_RULE = 'event=/type;send=response.*,error;skip=response.metadata;end=response.completed,response.failed,response.incomplete,error';
+const RESPONSES_RULES = { model_rule: '[/type=response.created]/response/model', text_rule: '[/type=response.output_text.delta]/delta' };
+const v4Base = {
+  nonce_b64: nonce('v4-nonce-000001A'),
+  upstream_host: 'api.example.com',
+  upstream_path: '/v1/responses',
+  http_method: 'GET',
+  http_status: 101,
+  resp_content_type: '',
+  message_rule: MESSAGE_RULE,
+  context_rule: '/previous_response_id',
+  ...RESPONSES_RULES,
+};
+const event = (type: string, message: string) => `event: ${type}\ndata: ${message}\n\n`;
+const CREATED = '{"type":"response.created","response":{"id":"resp_2","model":"example-model-2"}}';
+const DELTA = '{"delta":"Hi \\u4f60 好","type":"response.output_text.delta"}';
+const COMPLETED = '{"type":"response.completed","response":{"id":"resp_2"}}';
+
+const casesV4 = [
+  {
+    ...v4Base,
+    name: 'v4-continues-an-answer',
+    note: '接着上一条回答、只带新增内容;不属于回答的消息(额度、被 skip 排除的)不进哈希',
+    request_message: '{"type":"response.create","previous_response_id":"resp_1","input":[{"text":"再来"}]}',
+    request_context: 'resp_1',
+    messages: ['{"type":"quota.updated","used":1}', '{"type":"response.metadata","headers":{}}', CREATED, DELTA, COMPLETED],
+    response_body: event('response.created', CREATED) + event('response.output_text.delta', DELTA) + event('response.completed', COMPLETED),
+  },
+  {
+    ...v4Base,
+    name: 'v4-whole-request-refused',
+    note: '请求自带全部内容(request-context 为空);error 也是回答的结尾;没有型号、没有文字 = 空型号、空串的哈希',
+    request_message: '{"type":"response.create","input":[]}',
+    request_context: '',
+    messages: ['{"type":"error","status":400}'],
+    response_body: event('error', '{"type":"error","status":400}'),
+  },
+];
+
+const outV4 = casesV4.map(({ request_context: requestContext, response_body: responseText, ...c }) => {
+  const responseBody = Buffer.from(responseText, 'utf8');
+  const extraction = extractV3(responseBody, { model: c.model_rule, text: c.text_rule }, 'text/event-stream');
+  const requestBodySha256 = sha256(Buffer.from(c.request_message, 'utf8')).toString('hex');
+  const responseBodySha256 = sha256(responseBody).toString('hex');
+  const statement = buildV4Statement({
+    nonceB64: c.nonce_b64,
+    upstreamHost: c.upstream_host,
+    upstreamPath: c.upstream_path,
+    httpMethod: c.http_method,
+    httpStatus: c.http_status,
+    respContentType: c.resp_content_type,
+    requestBodySha256Hex: requestBodySha256,
+    responseBodySha256Hex: responseBodySha256,
+  }, extraction, { messageRule: c.message_rule, contextRule: c.context_rule, requestContext });
+  return {
+    ...c,
+    response_body_b64: responseBody.toString('base64'),
+    expected: {
+      statement: statement.toString('utf8'),
+      statement_hex: statement.toString('hex'),
+      request_body_sha256: requestBodySha256,
+      response_body_sha256: responseBodySha256,
+      response_model: extraction.responseModel,
+      response_text_sha256: extraction.responseTextSha256Hex,
+      request_context: requestContext,
+    },
+  };
+});
+
 const outPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'enclave', 'signing-vectors.json');
 writeFileSync(
   outPath,
@@ -286,13 +359,15 @@ writeFileSync(
       cases_v2: outV2,
       domain_v3: SIGNING_DOMAIN_V3,
       cases_v3: outV3,
+      domain_v4: SIGNING_DOMAIN_V4,
+      cases_v4: outV4,
     },
     null,
     2,
   ) + '\n',
 );
-console.log('wrote', outPath, '—', outV2.length, 'v2 cases,', outV3.length, 'v3 cases\n');
-for (const c of [...outV2, ...outV3]) {
+console.log('wrote', outPath, '—', outV2.length, 'v2 cases,', outV3.length, 'v3 cases,', outV4.length, 'v4 cases\n');
+for (const c of [...outV2, ...outV3, ...outV4]) {
   console.log('#'.repeat(4), c.name);
   console.log('statement:\n' + c.expected.statement);
 }

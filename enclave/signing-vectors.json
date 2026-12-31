@@ -317,5 +317,68 @@
         "response_text_sha256": ""
       }
     }
+  ],
+  "domain_v4": "tee-exchange-v4",
+  "cases_v4": [
+    {
+      "nonce_b64": "djQtbm9uY2UtMDAwMDAxQQ==",
+      "upstream_host": "api.example.com",
+      "upstream_path": "/v1/responses",
+      "http_method": "GET",
+      "http_status": 101,
+      "resp_content_type": "",
+      "message_rule": "event=/type;send=response.*,error;skip=response.metadata;end=response.completed,response.failed,response.incomplete,error",
+      "context_rule": "/previous_response_id",
+      "model_rule": "[/type=response.created]/response/model",
+      "text_rule": "[/type=response.output_text.delta]/delta",
+      "name": "v4-continues-an-answer",
+      "note": "接着上一条回答、只带新增内容;不属于回答的消息(额度、被 skip 排除的)不进哈希",
+      "request_message": "{\"type\":\"response.create\",\"previous_response_id\":\"resp_1\",\"input\":[{\"text\":\"再来\"}]}",
+      "messages": [
+        "{\"type\":\"quota.updated\",\"used\":1}",
+        "{\"type\":\"response.metadata\",\"headers\":{}}",
+        "{\"type\":\"response.created\",\"response\":{\"id\":\"resp_2\",\"model\":\"example-model-2\"}}",
+        "{\"delta\":\"Hi \\u4f60 好\",\"type\":\"response.output_text.delta\"}",
+        "{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\"}}"
+      ],
+      "response_body_b64": "ZXZlbnQ6IHJlc3BvbnNlLmNyZWF0ZWQKZGF0YTogeyJ0eXBlIjoicmVzcG9uc2UuY3JlYXRlZCIsInJlc3BvbnNlIjp7ImlkIjoicmVzcF8yIiwibW9kZWwiOiJleGFtcGxlLW1vZGVsLTIifX0KCmV2ZW50OiByZXNwb25zZS5vdXRwdXRfdGV4dC5kZWx0YQpkYXRhOiB7ImRlbHRhIjoiSGkgXHU0ZjYwIOWlvSIsInR5cGUiOiJyZXNwb25zZS5vdXRwdXRfdGV4dC5kZWx0YSJ9CgpldmVudDogcmVzcG9uc2UuY29tcGxldGVkCmRhdGE6IHsidHlwZSI6InJlc3BvbnNlLmNvbXBsZXRlZCIsInJlc3BvbnNlIjp7ImlkIjoicmVzcF8yIn19Cgo=",
+      "expected": {
+        "statement": "tee-exchange-v4\nnonce=djQtbm9uY2UtMDAwMDAxQQ==\nupstream-host=api.example.com\nupstream-path=/v1/responses\nhttp-method=GET\nhttp-status=101\nresp-content-type=\nrequest-body-sha256=dc783d536f03629f391eff42bc7830ba48cd3d22130d640ecbe389325a915b41\nresponse-body-sha256=de00662efb87088a9c22db0f4ab938606e78bbb78f353dae2271888a6e6065da\nmodel-rule=[/type=response.created]/response/model\nresponse-model=example-model-2\ntext-rule=[/type=response.output_text.delta]/delta\nresponse-text-sha256=cf430edc7c96bbece72a7a44b0da9a9492137be520a0b97ee9cb5afe993b2ed4\nmessage-rule=event=/type;send=response.*,error;skip=response.metadata;end=response.completed,response.failed,response.incomplete,error\ncontext-rule=/previous_response_id\nrequest-context=resp_1\n",
+        "statement_hex": "7465652d65786368616e67652d76340a6e6f6e63653d646a5174626d3975593255744d4441774d44417851513d3d0a757073747265616d2d686f73743d6170692e6578616d706c652e636f6d0a757073747265616d2d706174683d2f76312f726573706f6e7365730a687474702d6d6574686f643d4745540a687474702d7374617475733d3130310a726573702d636f6e74656e742d747970653d0a726571756573742d626f64792d7368613235363d646337383364353336663033363239663339316566663432626337383330626134386364336432323133306436343065636265333839333235613931356234310a726573706f6e73652d626f64792d7368613235363d646530303636326566623837303838613963323264623066346162393338363036653738626262373866333533646165323237313838386136653630363564610a6d6f64656c2d72756c653d5b2f747970653d726573706f6e73652e637265617465645d2f726573706f6e73652f6d6f64656c0a726573706f6e73652d6d6f64656c3d6578616d706c652d6d6f64656c2d320a746578742d72756c653d5b2f747970653d726573706f6e73652e6f75747075745f746578742e64656c74615d2f64656c74610a726573706f6e73652d746578742d7368613235363d636634333065646337633936626265636537326137613434623064613961393439323133376265353230613062393765653963623561666539393362326564340a6d6573736167652d72756c653d6576656e743d2f747970653b73656e643d726573706f6e73652e2a2c6572726f723b736b69703d726573706f6e73652e6d657461646174613b656e643d726573706f6e73652e636f6d706c657465642c726573706f6e73652e6661696c65642c726573706f6e73652e696e636f6d706c6574652c6572726f720a636f6e746578742d72756c653d2f70726576696f75735f726573706f6e73655f69640a726571756573742d636f6e746578743d726573705f310a",
+        "request_body_sha256": "dc783d536f03629f391eff42bc7830ba48cd3d22130d640ecbe389325a915b41",
+        "response_body_sha256": "de00662efb87088a9c22db0f4ab938606e78bbb78f353dae2271888a6e6065da",
+        "response_model": "example-model-2",
+        "response_text_sha256": "cf430edc7c96bbece72a7a44b0da9a9492137be520a0b97ee9cb5afe993b2ed4",
+        "request_context": "resp_1"
+      }
+    },
+    {
+      "nonce_b64": "djQtbm9uY2UtMDAwMDAxQQ==",
+      "upstream_host": "api.example.com",
+      "upstream_path": "/v1/responses",
+      "http_method": "GET",
+      "http_status": 101,
+      "resp_content_type": "",
+      "message_rule": "event=/type;send=response.*,error;skip=response.metadata;end=response.completed,response.failed,response.incomplete,error",
+      "context_rule": "/previous_response_id",
+      "model_rule": "[/type=response.created]/response/model",
+      "text_rule": "[/type=response.output_text.delta]/delta",
+      "name": "v4-whole-request-refused",
+      "note": "请求自带全部内容(request-context 为空);error 也是回答的结尾;没有型号、没有文字 = 空型号、空串的哈希",
+      "request_message": "{\"type\":\"response.create\",\"input\":[]}",
+      "messages": [
+        "{\"type\":\"error\",\"status\":400}"
+      ],
+      "response_body_b64": "ZXZlbnQ6IGVycm9yCmRhdGE6IHsidHlwZSI6ImVycm9yIiwic3RhdHVzIjo0MDB9Cgo=",
+      "expected": {
+        "statement": "tee-exchange-v4\nnonce=djQtbm9uY2UtMDAwMDAxQQ==\nupstream-host=api.example.com\nupstream-path=/v1/responses\nhttp-method=GET\nhttp-status=101\nresp-content-type=\nrequest-body-sha256=ca9f1b307c2c37eb920f08a5d142a4e7cf4dabd87aeb8422d11a04181ffcc549\nresponse-body-sha256=74003ef76fbbfe128cf5e66a0a53ef5d2d614465150fe057ad860aa6c787b31d\nmodel-rule=[/type=response.created]/response/model\nresponse-model=\ntext-rule=[/type=response.output_text.delta]/delta\nresponse-text-sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\nmessage-rule=event=/type;send=response.*,error;skip=response.metadata;end=response.completed,response.failed,response.incomplete,error\ncontext-rule=/previous_response_id\nrequest-context=\n",
+        "statement_hex": "7465652d65786368616e67652d76340a6e6f6e63653d646a5174626d3975593255744d4441774d44417851513d3d0a757073747265616d2d686f73743d6170692e6578616d706c652e636f6d0a757073747265616d2d706174683d2f76312f726573706f6e7365730a687474702d6d6574686f643d4745540a687474702d7374617475733d3130310a726573702d636f6e74656e742d747970653d0a726571756573742d626f64792d7368613235363d636139663162333037633263333765623932306630386135643134326134653763663464616264383761656238343232643131613034313831666663633534390a726573706f6e73652d626f64792d7368613235363d373430303365663736666262666531323863663565363661306135336566356432643631343436353135306665303537616438363061613663373837623331640a6d6f64656c2d72756c653d5b2f747970653d726573706f6e73652e637265617465645d2f726573706f6e73652f6d6f64656c0a726573706f6e73652d6d6f64656c3d0a746578742d72756c653d5b2f747970653d726573706f6e73652e6f75747075745f746578742e64656c74615d2f64656c74610a726573706f6e73652d746578742d7368613235363d653362306334343239386663316331343961666266346338393936666239323432376165343165343634396239333463613439353939316237383532623835350a6d6573736167652d72756c653d6576656e743d2f747970653b73656e643d726573706f6e73652e2a2c6572726f723b736b69703d726573706f6e73652e6d657461646174613b656e643d726573706f6e73652e636f6d706c657465642c726573706f6e73652e6661696c65642c726573706f6e73652e696e636f6d706c6574652c6572726f720a636f6e746578742d72756c653d2f70726576696f75735f726573706f6e73655f69640a726571756573742d636f6e746578743d0a",
+        "request_body_sha256": "ca9f1b307c2c37eb920f08a5d142a4e7cf4dabd87aeb8422d11a04181ffcc549",
+        "response_body_sha256": "74003ef76fbbfe128cf5e66a0a53ef5d2d614465150fe057ad860aa6c787b31d",
+        "response_model": "",
+        "response_text_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "request_context": ""
+      }
+    }
   ]
 }

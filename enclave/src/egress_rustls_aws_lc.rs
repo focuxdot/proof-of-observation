@@ -63,14 +63,15 @@ enum GrokGeneration {
     /// Spec #11, Grok 1.0.24: X25519MLKEM768 first, ECDSA P-521.
     PqHybrid,
     /// Spec #19, Grok 1.0.122 (rustls 0.23.46): as #11, with ML-DSA-44/65/87 closing
-    /// signature_algorithms (0x0904, 0x0905, 0x0906).
+    /// signature_algorithms (0x0904, 0x0905, 0x0906). Spec #20 is the same without ALPN, for a
+    /// WebSocket connection.
     PqHybridMlDsa,
 }
 
 impl GrokGeneration {
     fn of(spec_id: u32) -> Self {
         match spec_id {
-            19 => Self::PqHybridMlDsa,
+            19 | 20 => Self::PqHybridMlDsa,
             11 => Self::PqHybrid,
             _ => Self::Classical,
         }

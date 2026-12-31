@@ -2,14 +2,20 @@
 //
 // The signed statement: `tee-exchange-v2` (route fields + request/response body hashes) and
 // `tee-exchange-v3` (the same lines, response hash over the decoded body, then the two
-// extraction rules with their results). One Ed25519 signature covers the whole block.
+// extraction rules with their results), and `tee-exchange-v4` for one turn on a WebSocket
+// connection (the v3 lines, then the rules of ws_turn.rs). One Ed25519 signature covers the whole block.
 // Byte layout: docs/proof-of-observation-protocol-v1.md §5; golden vectors:
-// signing-vectors.json `cases_v2` / `cases_v3`.
+// signing-vectors.json `cases_v2` / `cases_v3` / `cases_v4`.
 
 use crate::extract::Extracted;
 
 pub const DOMAIN_V2: &str = "tee-exchange-v2";
 pub const DOMAIN_V3: &str = "tee-exchange-v3";
+pub const DOMAIN_V4: &str = "tee-exchange-v4";
+
+pub fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
 
 pub fn path_no_query(p: &str) -> &str {
     match p.find('?') {
@@ -81,12 +87,33 @@ pub fn build_v2_statement(
 /// extraction rules, each followed by its result. Every extracted value is CR/LF-free by
 /// construction (extract.rs grammar and model check; the text result is hex).
 pub fn build_v3_statement(f: &StatementFields, x: &Extracted) -> Vec<u8> {
-    let mut out = statement_base(DOMAIN_V3, f);
+    extracted_lines(DOMAIN_V3, f, x).into_bytes()
+}
+
+/// v4 = the v3 lines under the v4 domain, with the method and status of the WebSocket handshake,
+/// the request message's hash and the hash of the answer as server-sent events; then the two rules
+/// and the context value, all CR/LF-free by the grammar in ws_turn.rs.
+pub fn build_v4_statement(
+    f: &StatementFields,
+    x: &Extracted,
+    message_rule: &str,
+    context_rule: &str,
+    request_context: &str,
+) -> Vec<u8> {
+    let mut out = extracted_lines(DOMAIN_V4, f, x);
+    out.push_str(&format!("message-rule={message_rule}\n"));
+    out.push_str(&format!("context-rule={context_rule}\n"));
+    out.push_str(&format!("request-context={request_context}\n"));
+    out.into_bytes()
+}
+
+fn extracted_lines(domain: &str, f: &StatementFields, x: &Extracted) -> String {
+    let mut out = statement_base(domain, f);
     out.push_str(&format!("model-rule={}\n", x.model_rule));
     out.push_str(&format!("response-model={}\n", x.response_model));
     out.push_str(&format!("text-rule={}\n", x.text_rule));
     out.push_str(&format!("response-text-sha256={}\n", x.response_text_sha256));
-    out.into_bytes()
+    out
 }
 
 
@@ -95,12 +122,10 @@ mod golden {
     use super::*;
     use crate::extract::Extractor;
     use base64::{engine::general_purpose::STANDARD as B64, Engine};
+    use crate::ws_turn::{parse_rules, Turns};
     use serde::Deserialize;
+    use serde_json::Value;
     use sha2::{Digest, Sha256};
-
-    fn hex(b: &[u8]) -> String {
-        b.iter().map(|x| format!("{x:02x}")).collect()
-    }
 
     #[derive(Deserialize)]
     struct Expected {
@@ -138,6 +163,7 @@ mod golden {
     struct Fixture {
         cases_v2: Vec<Case>,
         cases_v3: Vec<Case>,
+        cases_v4: Vec<Value>,
     }
 
     fn fixture() -> Fixture {
@@ -216,6 +242,46 @@ mod golden {
                 assert_eq!(String::from_utf8(stmt.clone()).unwrap(), c.expected.statement, "v3 [{}]", c.name);
                 assert_eq!(hex(&stmt), c.expected.statement_hex, "v3 hex [{}]", c.name);
             }
+        }
+    }
+
+    #[test]
+    fn v4_turn_and_statement_match_frozen_vectors() {
+        let fx = fixture();
+        assert!(!fx.cases_v4.is_empty(), "cases_v4 为空");
+        for c in &fx.cases_v4 {
+            let text = |value: &Value| value.as_str().expect("string").to_string();
+            let name = text(&c["name"]);
+            let rules = parse_rules(&text(&c["message_rule"]), &text(&c["context_rule"])).expect("rules");
+            let mut turns = Turns::new(rules, Some(text(&c["model_rule"])), Some(text(&c["text_rule"])));
+            turns.begin(text(&c["nonce_b64"])).unwrap();
+            turns.sent(text(&c["request_message"]).as_bytes()).unwrap();
+            let messages = c["messages"].as_array().unwrap();
+            let mut signable = None;
+            for message in messages {
+                assert!(signable.is_none(), "ended early [{name}]");
+                signable = turns.received(text(message).as_bytes()).unwrap();
+            }
+            let got = signable.expect("an end");
+            assert_eq!(got.request_sha256, c["expected"]["request_body_sha256"], "req hash [{name}]");
+            assert_eq!(got.response_sha256, c["expected"]["response_body_sha256"], "resp hash [{name}]");
+            let statement = build_v4_statement(
+                &StatementFields {
+                    nonce_b64: &got.nonce,
+                    upstream_host: &text(&c["upstream_host"]),
+                    upstream_path: &text(&c["upstream_path"]),
+                    http_method: &text(&c["http_method"]),
+                    http_status: 101,
+                    resp_content_type: &text(&c["resp_content_type"]),
+                    request_body_sha256_hex: &got.request_sha256,
+                    response_body_sha256_hex: &got.response_sha256,
+                },
+                &got.extracted,
+                &turns.rules().message_rule,
+                &turns.rules().context_rule,
+                &got.request_context,
+            );
+            assert_eq!(String::from_utf8(statement).unwrap(), text(&c["expected"]["statement"]), "v4 [{name}]");
         }
     }
 }

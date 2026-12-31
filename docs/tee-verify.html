@@ -1224,14 +1224,20 @@ const ACCEPTED_EXTRACT_RULES = {
       text: '[/type=content_block_delta][/delta/type=text_delta]/delta/text',
     },
   },
+  'chatgpt.com': {
+    '/backend-api/codex/responses': {
+      model: '[/type=response.created]/response/model',
+      text: '[/type=response.output_text.delta]/delta',
+    },
+  },
 };
 function acceptedExtractRules(host,path){
   const byHost=ACCEPTED_EXTRACT_RULES[String(host||'').toLowerCase()];
   return byHost ? byHost[String(path||'').split('?')[0]] : undefined;
 }
-function buildV3Statement(t){
-  const lines=[
-    SIGNING_DOMAIN_V3,
+function extractedLines(domain,t){
+  return [
+    domain,
     'nonce='+t.nonce,
     'upstream-host='+String(t.upstream_host||'').toLowerCase(),
     'upstream-path='+pathNoQuery(t.upstream_path),
@@ -1245,8 +1251,28 @@ function buildV3Statement(t){
     'text-rule='+String(t.text_rule||''),
     'response-text-sha256='+String(t.response_text_sha256||''),
   ];
-  return te.encode(lines.map(l=>l+'\n').join(''));
 }
+const statementBytes=(lines)=>te.encode(lines.map(l=>l+'\n').join(''));
+function buildV3Statement(t){ return statementBytes(extractedLines(SIGNING_DOMAIN_V3,t)); }
+// v4 = v3 的各行(握手的方法/状态/content-type、这一轮的请求消息、写成 SSE 的回答),再加三行规则。
+const SIGNING_DOMAIN_V4 = 'tee-exchange-v4';
+function buildV4Statement(t){
+  return statementBytes([
+    ...extractedLines(SIGNING_DOMAIN_V4,t),
+    'message-rule='+String(t.message_rule||''),
+    'context-rule='+String(t.context_rule||''),
+    'request-context='+String(t.request_context||''),
+  ]);
+}
+// v4 的两条规则:哪些消息属于回答、接在哪条回答后面。不认可就是失败:换一条漏掉部分消息的规则,整包哈希照样对得上。
+const ACCEPTED_TURN_RULES = {
+  'chatgpt.com': {
+    '/backend-api/codex/responses': {
+      message: 'event=/type;send=response.*,error;skip=response.metadata;end=response.completed,response.failed,response.incomplete,error',
+      context: '/previous_response_id',
+    },
+  },
+};
 const EX_MAX_RULE=256, EX_MAX_EVENT=1024*1024, EX_MAX_MODEL=128;
 function exPrintable(s){for(let i=0;i<s.length;i++){const c=s.charCodeAt(i);if(c<0x21||c>0x7e)return false;}return true;}
 function exValidPointer(p){
@@ -1474,7 +1500,7 @@ async function runChecks(bundle, trust, nonceField){
   let valid=false, bodyOk=false, recomputed='—', sigErr='';
   try{
     if(hasResponseBody) recomputed=bytesToHex(await sha256(b64ToBytes(bundle.responseBody_b64)));
-    const statement=t.v===3?buildV3Statement(t):buildV2Statement(t);
+    const statement=t.v===4?buildV4Statement(t):t.v===3?buildV3Statement(t):buildV2Statement(t);
     const pk=await importSpkiB64(t.public_key);
     valid=await edVerify(pk,t.signature,statement);
     bodyOk=hasResponseBody && recomputed===t.response_body_sha256;
@@ -1484,23 +1510,26 @@ async function runChecks(bundle, trust, nonceField){
   const chainPass=fChainOk, pcrPass=!!attPcr0 && attPcr0===trust.expectedPcr0;
   const fresh = fTimeValid===null ? 'na' : (fChainOk ? (fTimeValid?'ok':'expired') : 'na');
   const servedModel=extractServedModel(bundle.responseBody_b64);
-  const respOk=valid&&(hasResponseBody?bodyOk:true);
+  // v4:长连接上的一轮。
+  const turnRules=t.v===4?(ACCEPTED_TURN_RULES[String(t.upstream_host||'').toLowerCase()]||{})[t.upstream_path]:undefined;
+  const turn=t.v!==4?null:{context:String(t.request_context||''), ok:valid&&!!turnRules&&t.message_rule===turnRules.message&&t.context_rule===turnRules.context};
+  const respOk=valid&&(hasResponseBody?bodyOk:true)&&(!turn||turn.ok);
   // v3:模型 ID 与回答文字。规则须是本页认可的那条,再用同一规则从你收到的响应里重算、与签名覆盖的值比对。
   let answer=null;
-  if(t.v===3&&(t.response_model||t.response_text_sha256)){
+  if(t.v>=3&&(t.response_model||t.response_text_sha256)){
     const accepted=acceptedExtractRules(t.upstream_host,t.upstream_path);
     const ruleOk=!!accepted&&t.model_rule===accepted.model&&t.text_rule===accepted.text;
     // 不核对的两种情况(不算失败):规则不是本页认可的(不替网关选的规则背书),或没贴响应正文。验签没过时照常判失败。
     const skipReason=!valid?null:(!ruleOk?'rule':(!hasResponseBody?'nobody':null));
     let mine=null;
-    try{ if(valid&&!skipReason) mine=await extractV3(b64ToBytes(bundle.responseBody_b64),{model:t.model_rule,text:t.text_rule},t.resp_content_type); }catch{}
+    try{ if(valid&&!skipReason) mine=await extractV3(b64ToBytes(bundle.responseBody_b64),{model:t.model_rule,text:t.text_rule},turn?'text/event-stream':t.resp_content_type); }catch{}
     const modelOk=!!t.response_model&&!!mine&&mine.responseModel===t.response_model;
     const textOk=!!t.response_text_sha256&&!!mine&&mine.responseTextSha256Hex===t.response_text_sha256;
     answer={ruleOk, skipReason, model:t.response_model||'', modelSigned:!!t.response_model, textSigned:!!t.response_text_sha256, modelOk, textOk,
       ok:!!t.response_model&&!!t.response_text_sha256&&modelOk&&textOk};
   }
   // 整包哈希对不上、但模型 ID 和回答文字都验过:网关改过响应的其他部分(例如消息 ID)。
-  const answerOnly=!!(answer&&answer.ok&&valid&&hasResponseBody&&!bodyOk);
+  const answerOnly=!!(answer&&answer.ok&&valid&&hasResponseBody&&!bodyOk&&(!turn||turn.ok));
   const esc=s=>String(s).replace(/[<&]/g,c=>c==='<'?'&lt;':'&amp;');
   const none=()=>L('(无)','(none)');
 
@@ -1685,7 +1714,7 @@ async function runChecks(bundle, trust, nonceField){
       '<p>'+L('想连签名一起验完整 bundle(需仓库 + tsx):','To verify the full bundle including the signature (requires repo + tsx):')+'</p>'+
       bundleSelf(L('看 <code>响应签名 ✅</code>,且 module/host 与你的一致','<code>response signature ✅</code>, with module/host matching your material'))+
       '<p class="mlabel">'+L('③ 原理','③ Principle')+'</p>'+
-      '<p class="mwhy">'+L('TEE签名覆盖的是<b>响应正文的 SHA-256</b>;proof 不携带正文本身,只携带这个哈希。你手里的字节重算哈希 == 被签名的哈希 ⟹ 一字未改。','The TEE signature covers the <b>SHA-256 of the response body</b>. The proof carries the hash, not the body. If the hash recomputed from your bytes equals the signed hash, the bytes are unchanged.')+L(' 来源 host <b>',' The source host <b>')+esc(host)+L('</b> 也在签名里,不可篡改。','</b> is also in the signature and cannot be tampered with.')+(t.v===3?L(' 网关改过响应(例如消息 ID)时这一步对不上,模型 ID 和回答文字另有两项单独核对(步骤3、4)。',' When the gateway changed the response (for example message IDs), this step fails; the model ID and answer text are checked separately in steps 3 and 4.'):L(' 响应里的模型 ID 只有在这一步通过时才可信。',' The model ID named in the response is only trustworthy when this step passes.'))+'</p>',
+      '<p class="mwhy">'+L('TEE签名覆盖的是<b>响应正文的 SHA-256</b>;proof 不携带正文本身,只携带这个哈希。你手里的字节重算哈希 == 被签名的哈希 ⟹ 一字未改。','The TEE signature covers the <b>SHA-256 of the response body</b>. The proof carries the hash, not the body. If the hash recomputed from your bytes equals the signed hash, the bytes are unchanged.')+L(' 来源 host <b>',' The source host <b>')+esc(host)+L('</b> 也在签名里,不可篡改。','</b> is also in the signature and cannot be tampered with.')+(t.v>=3?L(' 网关改过响应(例如消息 ID)时这一步对不上,模型 ID 和回答文字另有两项单独核对(步骤3、4)。',' When the gateway changed the response (for example message IDs), this step fails; the model ID and answer text are checked separately in steps 3 and 4.'):L(' 响应里的模型 ID 只有在这一步通过时才可信。',' The model ID named in the response is only trustworthy when this step passes.'))+'</p>',
     verify:
       '<h3>'+L('步骤2 · 这份声明,真是段B 那把公钥签的吗?——Ed25519 验签','Step 2 · Was this statement signed by the public key from stage B? Ed25519 check.')+'</h3>'+
       '<p class="mlabel">'+L('① 解析结果','① Parsed result')+'</p>'+
@@ -1708,7 +1737,7 @@ async function runChecks(bundle, trust, nonceField){
             '<div class="vc-hash-row"><span class="vc-hash-k">'+L('签名覆盖','signed hash')+'</span><span class="vc-hash-v" title="'+esc(t.response_body_sha256)+'">'+short(t.response_body_sha256)+'</span></div>'+
           '</div>'):L('你没贴响应正文 —— 无法重算哈希(只能确认TEE签过这个哈希)','No response body was provided, so the hash cannot be recomputed. The page can only confirm the TEE signed this hash.')},
       {n:2, ok:valid, modalKey:'verify', title:L('声明真是这TEE签的吗?—— Ed25519 验签','Was the statement signed by this TEE? Ed25519 check.'),
-        line:(t.v===3?L('用段B 的公钥验签名(覆盖 host/nonce/响应哈希/模型 ID/回答文字哈希) → <b>','Verify the signature with the stage-B public key (covering host/nonce/response hash/model ID/answer-text hash) → <b>'):L('用段B 的公钥验签名(覆盖 host/nonce/响应哈希) → <b>','Verify the signature with the stage-B public key (covering host/nonce/response hash) → <b>'))+(valid?L('确由TEE签出 ✓','signed by the TEE ✓'):(sigErr?L('验签异常 ✗','verification error ✗'):L('验签失败 ✗','verification failed ✗')))+'</b>'},
+        line:(t.v>=3?L('用段B 的公钥验签名(覆盖 host/nonce/响应哈希/模型 ID/回答文字哈希) → <b>','Verify the signature with the stage-B public key (covering host/nonce/response hash/model ID/answer-text hash) → <b>'):L('用段B 的公钥验签名(覆盖 host/nonce/响应哈希) → <b>','Verify the signature with the stage-B public key (covering host/nonce/response hash) → <b>'))+(valid?L('确由TEE签出 ✓','signed by the TEE ✓'):(sigErr?L('验签异常 ✗','verification error ✗'):L('验签失败 ✗','verification failed ✗')))+'</b>'},
     ].concat(answer&&answer.modelSigned?[{n:3, ok:answer.modelOk, skip:!!answer.skipReason, title:L('模型 ID 是上游原样吗?','Is the model ID the upstream value?'),
         line:answer.skipReason==='rule'?L('取模型 ID 的规则不是本页认可的 → <b>未核对</b>','The model ID rule is not one this page accepts → <b>not checked</b>')
           :answer.skipReason==='nobody'?L('签名覆盖的模型 ID <b>','Signed model ID <b>')+esc(answer.model)+L('</b>;你没贴响应正文,无法和你收到的核对','</b>; no response body was provided, so it cannot be compared with what you received')
@@ -1716,17 +1745,22 @@ async function runChecks(bundle, trust, nonceField){
     .concat(answer&&answer.textSigned?[{n:answer.modelSigned?4:3, ok:answer.textOk, skip:!!answer.skipReason, title:L('回答文字是上游原样吗?','Is the answer text the upstream text?'),
         line:answer.skipReason==='rule'?L('取回答文字的规则不是本页认可的 → <b>未核对</b>','The answer-text rule is not one this page accepts → <b>not checked</b>')
           :answer.skipReason==='nobody'?L('你没贴响应正文,无法核对回答文字','No response body was provided, so the answer text cannot be checked')
-          :L('你收到的回答文字算出的哈希 == 签名覆盖的回答文字哈希 → <b>','Hash of the answer text you received == signed answer-text hash → <b>')+(answer.textOk?L('一致 ✓','matches ✓'):L('不一致 ✗','does not match ✗'))+'</b>'+L('(工具调用、思考内容不在这一项里)',' (tool calls and thinking are not part of this check)')}]:[]),
+          :L('你收到的回答文字算出的哈希 == 签名覆盖的回答文字哈希 → <b>','Hash of the answer text you received == signed answer-text hash → <b>')+(answer.textOk?L('一致 ✓','matches ✓'):L('不一致 ✗','does not match ✗'))+'</b>'+L('(工具调用、思考内容不在这一项里)',' (tool calls and thinking are not part of this check)')}]:[])
+    .concat(turn?[{n:3+(answer?(answer.modelSigned?1:0)+(answer.textSigned?1:0):0), ok:turn.ok, title:L('签名覆盖的是完整的一轮吗?','Does the signature cover the whole turn?'),
+        line:!turn.ok?L('签名里的消息规则不是本页认可的(可能漏掉了部分回答) → <b>不可信 ✗</b>','The signed message rule is not one this page accepts, so part of the answer may be missing → <b>not trusted ✗</b>')
+          :turn.context?L('长连接上的一轮:请求只带新增内容,接在上游的回答 <b>','One turn on a kept connection: the request carries only what is new and goes on from the upstream answer <b>')+esc(turn.context)+L('</b> 之后;前文由那一轮自己的证明覆盖 ✓','</b>; what came before is covered by that turn\'s own proof ✓')
+          :L('长连接上的一轮:请求自带全部内容 ✓','One turn on a kept connection: the request carries everything ✓')}]:[]),
     modals:cModals,
     soft: null,
     produces: !valid ? (sigErr?(L('验签异常:','verification error: ')+esc(sigErr)):L('签名未通过 → 来源与内容都无法确认。','signature failed; source and content cannot be trusted.'))
+      : turn&&!turn.ok ? L('签名里的消息规则不被认可 → 不能确认这就是完整的回答。','the signed message rule is not accepted, so this may not be the whole answer.')
       : !hasResponseBody ? L('声明验签通过:host / nonce / 响应哈希确由TEE签出;但你<b>没贴响应正文</b>,无法证明看到的字节 == 这个哈希。','statement signature passed: host / nonce / response hash were signed by the TEE, but <b>no response body was provided</b>, so the page cannot prove the bytes you saw match that hash.')
       : bodyOk ? (L('得到 <b>可信回答</b> —— ','Result: <b>trusted response</b>. ')+signedFacts+L('已完成核验。',' verified.'))
       : answerOnly ? L('整包哈希对不上:网关改过响应的其他部分(例如消息 ID)。模型 ID <b>','The full-body hash does not match: the gateway changed other parts of the response (for example message IDs). The model ID <b>')+esc(answer.model)+L('</b> 和回答文字与TEE签名一致,没有被改。','</b> and the answer text match the TEE signature and were not changed.')
       : L('响应正文哈希 ≠ 签名覆盖值 → 这段被改过了。','response-body hash does not match the signed value; this response was modified.')};
 
   const stages=[stageA, stageB, stageC];
-  return {ok:stages.every(s=>s.ok), stages, fresh, mode:hasResponseBody?'full':'proof-only', servedModel, host, pcr0:attPcr0||t.pcr0||'', answer, answerOnly, v3:t.v===3};
+  return {ok:stages.every(s=>s.ok), stages, fresh, mode:hasResponseBody?'full':'proof-only', servedModel, host, pcr0:attPcr0||t.pcr0||'', answer, answerOnly, turn, v3:t.v>=3};
 }
 
 // ───────── UI ─────────
@@ -1797,6 +1831,8 @@ const I18N={
     checkSigOkDetail:'来源与正文 hash 被签名覆盖', checkSigOkDetailV3:'来源、正文 hash、模型 ID 与回答文字 hash 被签名覆盖', checkSigBadDetail:'来源或响应 hash 的签名无法验证',
     checkModelOk:'模型 ID 已验证', checkModelBad:'模型 ID 未通过', checkModelOkDetail:(m)=>'上游返回的模型 ID 是 '+m+'，与你收到的响应一致', checkModelBadDetail:'签名覆盖的模型 ID 与你收到的响应不一致',
     checkTextOk:'回答文字已验证', checkTextBad:'回答文字未通过', checkTextOkDetail:'你收到的回答文字与上游原样一致（工具调用、思考内容不在这一项里）', checkTextBadDetail:'你收到的回答文字与签名覆盖的不一致',
+    checkTurnOk:'签名覆盖完整的一轮', checkTurnWholeDetail:'长连接上的一轮，请求自带全部内容', checkTurnContinuesDetail:(id)=>'长连接上的一轮，请求只带新增内容，接在上游的回答 '+id+' 之后；前文由那一轮自己的证明覆盖',
+    checkTurnBad:'这一轮的范围未通过', checkTurnBadDetail:'签名里的消息规则不是本页认可的，可能漏掉了部分回答',
     checkAnswerSkipped:'模型 ID 与回答文字未核对', checkAnswerSkippedDetail:'签名里的提取规则不是本页认可的规则，本页不替它背书；其他检查项不受影响',
     checkHashChangedDetail:'网关改过响应的其他部分（例如消息 ID、工具调用 ID），整包字节与签名覆盖的不一致；模型 ID 和回答文字见下面两项',
     answerOnlyTitle:'模型 ID 与回答文字已验证', answerOnlyBadge:'响应有改动', answerOnlyBadgeSub:'整包哈希不一致',
@@ -1909,6 +1945,8 @@ const I18N={
     checkSigOkDetail:'Source and response-body hash are covered by the signature', checkSigOkDetailV3:'Source, response-body hash, model ID and answer-text hash are covered by the signature', checkSigBadDetail:'The source or response hash signature could not be verified',
     checkModelOk:'Model ID verified', checkModelBad:'Model ID check failed', checkModelOkDetail:(m)=>'The upstream returned model ID '+m+', matching the response you received', checkModelBadDetail:'The signed model ID does not match the response you received',
     checkTextOk:'Answer text verified', checkTextBad:'Answer text check failed', checkTextOkDetail:'The answer text you received is exactly the upstream text (tool calls and thinking are not part of this check)', checkTextBadDetail:'The answer text you received does not match the signed text',
+    checkTurnOk:'The signature covers the whole turn', checkTurnWholeDetail:'One turn on a kept connection; the request carries everything', checkTurnContinuesDetail:(id)=>'One turn on a kept connection; the request carries only what is new and goes on from the upstream answer '+id+', which that turn\'s own proof covers',
+    checkTurnBad:'The scope of this turn did not verify', checkTurnBadDetail:'The signed message rule is not one this page accepts, so part of the answer may be missing',
     checkAnswerSkipped:'Model ID and answer text not checked', checkAnswerSkippedDetail:'The extraction rules in the signature are not ones this page accepts, so the page does not vouch for them; the other checks are unaffected',
     checkHashChangedDetail:'The gateway changed other parts of the response (for example message or tool-call IDs), so the full body does not match the signed hash; see the model ID and answer-text checks below',
     answerOnlyTitle:'Model ID and answer text verified', answerOnlyBadge:'Response modified', answerOnlyBadgeSub:'Full-body hash differs',
@@ -2659,6 +2697,8 @@ async function runVerification(options={}){
     if(answer.modelSigned) resultChecks.push({ok:answer.modelOk,title:answer.modelOk?tt('checkModelOk'):tt('checkModelBad'),detail:answer.modelOk?tt('checkModelOkDetail',answer.model):tt('checkModelBadDetail')});
     if(answer.textSigned) resultChecks.push({ok:answer.textOk,title:answer.textOk?tt('checkTextOk'):tt('checkTextBad'),detail:answer.textOk?tt('checkTextOkDetail'):tt('checkTextBadDetail')});
   }
+  if(res.turn) resultChecks.push(res.turn.ok?{ok:true,title:tt('checkTurnOk'),detail:res.turn.context?tt('checkTurnContinuesDetail',res.turn.context):tt('checkTurnWholeDetail')}
+    :{ok:false,title:tt('checkTurnBad'),detail:tt('checkTurnBadDetail')});
   // 模型 ID 以签名覆盖、且与收到的响应一致的为准;否则显示响应自报的(标为「声称」)。
   const shownModel=answer&&answer.modelOk?answer.model:servedModel;
   if(res.answerOnly){

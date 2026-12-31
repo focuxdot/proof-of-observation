@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { describe, it, expect } from 'vitest';
-import { buildV2Statement, buildV3Statement, computeV2SigningMaterial, extractV3, sha256 } from './signing.ts';
+import { buildV2Statement, buildV3Statement, buildV4Statement, computeV2SigningMaterial, extractV3, sha256 } from './signing.ts';
 
 const fixturePath = join(dirname(fileURLToPath(import.meta.url)), '..', 'enclave', 'signing-vectors.json');
 const fixture = JSON.parse(readFileSync(fixturePath, 'utf8')) as {
@@ -108,6 +108,33 @@ describe('signing golden vectors v3 — 提取结果与声明 == 冻结答案', 
         requestBodySha256Hex: c.expected.request_body_sha256,
         responseBodySha256Hex: sha256(responseBody).toString('hex'),
       }, x);
+      expect(statement.toString('hex')).toBe(c.expected.statement_hex);
+    });
+  }
+});
+
+const fixtureV4 = JSON.parse(readFileSync(fixturePath, 'utf8')) as { cases_v4: Array<Record<string, any>> };
+
+describe('signing golden vectors v4 — WebSocket 上的一轮 == 冻结答案', () => {
+  expect(fixtureV4.cases_v4.length).toBeGreaterThan(0);
+  for (const c of fixtureV4.cases_v4) {
+    it(c.name, () => {
+      const responseBody = Buffer.from(c.response_body_b64, 'base64');
+      const statement = buildV4Statement({
+        nonceB64: c.nonce_b64,
+        upstreamHost: c.upstream_host,
+        upstreamPath: c.upstream_path,
+        httpMethod: c.http_method,
+        httpStatus: c.http_status,
+        respContentType: c.resp_content_type,
+        requestBodySha256Hex: sha256(Buffer.from(c.request_message, 'utf8')).toString('hex'),
+        responseBodySha256Hex: sha256(responseBody).toString('hex'),
+      }, extractV3(responseBody, { model: c.model_rule, text: c.text_rule }, 'text/event-stream'), {
+        messageRule: c.message_rule,
+        contextRule: c.context_rule,
+        requestContext: c.expected.request_context,
+      });
+      expect(statement.toString('utf8')).toBe(c.expected.statement);
       expect(statement.toString('hex')).toBe(c.expected.statement_hex);
     });
   }
