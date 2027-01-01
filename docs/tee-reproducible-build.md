@@ -8,16 +8,17 @@ TEE 自证的承重墙之一:用户验 attestation 时比对的 `expectedPcr0`,�
 ## 规范 PCR0
 
 ```
-2f5cbc68404cada34ee9ca4ae588135d2f8f21b7ade1ccc0f574e1515fc82029a5e53cf3320d45294ce75629460fe047
+7d00cbb4a834a9b4c9c6589291f7861881cb9e464fe265f61012508ec74379b8c83f519172bd6846575e4176bcd0d178
 ```
 
 > 这是当前生产值，对应受度量源码 revision
-> `c6a3f4473aca9b6fb70476c6fce785f82c19d856`。2026-12-29 在 aarch64 构建机以
+> `5fb82164ab52da5cf6a974c0b12e5c99f5d51fcc`。2027-01-01 在 aarch64 构建机以
 > Docker 29.1.3 + nitro-cli 1.4.5 无缓存双次构建，两次一致（`PCR0_A == PCR0_B`）。
-> 本版启用 `rustls-webpki` 的 `aws-lc-rs-unstable` 特性（同一解析版本 `=0.103.13`），并为
-> 画像 `#19`（Grok Build 1.0.122）加入 `GrokGeneration::PqHybridMlDsa`，在
-> `signature_algorithms` 末尾追加 ML-DSA-44/65/87 以对齐 rustls 0.23.46，其余受度量源与
-> revision `4392b83e` 一致。此前生产值 `2c1d3706…a4d3d824`（revision `4392b83e`，
+> 本版加入 tee-exchange-v4 声明（WebSocket 长连接上的一轮，画像 `#20`）、`Host` 头由飞地填成
+> 校验过证书的域名、有序请求头模板拒绝 CR/LF，以及 tee-exchange-v5 / -v6 声明（另签飞地从
+> 发给上游的请求里读出的字段），其余受度量源与 revision `c6a3f447` 一致。此前生产值
+> `2f5cbc68…9460fe047`（revision `c6a3f447`，画像 `#19` 的 ML-DSA 签名算法）、
+> `2c1d3706…a4d3d824`（revision `4392b83e`，
 > tee-exchange-v3 声明）、`0d41dc03…41d77`（revision
 > `0a4b41a9`，飞地 worker 池从 192 提高到 384）、`d6c4f4ff…138cc`（revision `4c90cbd2`，在 vendored `btls-sys`
 > 0.5.6 的 BoringSSL 中登记 TLS 1.3 ML-DSA 签名算法 `mldsa44` / `mldsa65` / `mldsa87`）、
@@ -28,13 +29,13 @@ TEE 自证的承重墙之一:用户验 attestation 时比对的 `expectedPcr0`,�
 > 飞地源逐字节敏感:`enclave/src/**` 改任一字节(**包括注释**)都可能改变 PCR0;`Cargo.toml`、`Cargo.lock`、
 > `Dockerfile`、`vendor/**` 同为构建输入 → 改动其中任何一项都须重走本流程,确认或更新规范值。
 
-2026-12-29 已核验运行中的生产飞地使用上述规范 PCR0。
+2027-01-01 已核验运行中的生产飞地使用上述规范 PCR0。
 
 ## 钉死的输入(改任一项 PCR0 都会变)
 
 | 输入 | 钉法 |
 |---|---|
-| 源码 | git:`enclave/{Cargo.toml,Cargo.lock,Dockerfile,src/{main.rs,lib.rs,tls_profile.rs,h2_client.rs,egress_boring.rs,egress_openssl.rs,egress_rustls_aws_lc.rs,ca-bundle.pem},vendor/btls-sys/**}`。`src/bin/profile-encode.rs` 是独立 bin、不进 EIF → **不影响 PCR0** |
+| 源码 | git:`enclave/{Cargo.toml,Cargo.lock,Dockerfile,src/**,vendor/btls-sys/**}`(含 `src/ca-bundle.pem`)。`src/bin/profile-encode.rs` 是独立 bin、不进 EIF → **不影响 PCR0** |
 | builder / runtime 基础镜像 | sha256 digest(见 `Dockerfile`,非 tag) |
 | Rust 依赖 | `Cargo.lock` + `cargo build --locked`（`btls-sys` 经 `[patch.crates-io]` 指向 `vendor/btls-sys`，见 `vendor/btls-sys/WOKEY-PATCH.md`） |
 | CA 根 | `src/ca-bundle.pem`(公共根;飞地 runtime 无系统根,自带,校验上游用) |
@@ -58,7 +59,7 @@ TEE 自证的承重墙之一:用户验 attestation 时比对的 `expectedPcr0`,�
 ## 第三方复算与比对(不信运营方)
 
 ```bash
-# 1. 复现上面的规范值时 checkout c6a3f4473aca9b6fb70476c6fce785f82c19d856
+# 1. 复现上面的规范值时 checkout 5fb82164ab52da5cf6a974c0b12e5c99f5d51fcc
 # 2. 在对齐工具链的 aarch64 机器上双构(--no-cache),两次 PCR0 必须逐字节一致
 cd enclave
 docker build --no-cache -t attest:audit .
