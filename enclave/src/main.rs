@@ -27,12 +27,14 @@ mod h2_client;
 use attest::body_decode::{self, BodyDecoder, Coding};
 use attest::extract::{Extracted, Extractor};
 use attest::frame::{read_frame, write_frame, ERR, REQ_BODY, REQ_HEAD, RESP_CHUNK, RESP_HEAD, RESP_TRAILER, STATS};
+use attest::request_fields::{self, Field};
 use attest::http1::{
     build_request_head_ordered, build_request_head_unordered, find, no_crlf, parse_headers,
     parse_headers_ordered, read_until_headers, valid_headers_ordered,
 };
 use attest::statement::{
-    build_v3_statement, build_v4_statement, hex, path_no_query, statement_base, StatementFields, DOMAIN_V2,
+    build_v3_statement, build_v4_statement, build_v5_statement, build_v6_statement, hex, path_no_query,
+    statement_base, StatementFields, DOMAIN_V2,
 };
 use attest::tls_profile;
 use attest::ws_session::{self, Session};
@@ -144,11 +146,35 @@ struct ExtractSpec {
     model: Option<String>,
     #[serde(default)]
     text: Option<String>,
+    // Rules to read from the request body (request_fields.rs). With a list the enclave accepts,
+    // the statement is v5 (v6 on a WebSocket connection) instead of v3 (v4). Older enclaves do
+    // not know the member and sign v3, so the parent needs no way to ask which one it talks to.
+    #[serde(default)]
+    request: Option<Vec<String>>,
 }
 
 impl ReqHead {
     fn v3(&self) -> bool {
         self.statement_version == Some(3)
+    }
+
+    fn request_rules(&self) -> Option<Vec<request_fields::Rule>> {
+        if !self.v3() && self.websocket.is_none() {
+            return None;
+        }
+        request_fields::parse_rules(self.extract.as_ref()?.request.as_ref()?)
+    }
+
+    /// What the request rules find in the body, read with the coding of the headers it goes out with.
+    fn request_fields(&self, body: &[u8]) -> Option<Vec<Field>> {
+        let rules = self.request_rules()?;
+        let coding = match parse_headers_ordered(&self.upstream.headers_ordered) {
+            Some(ordered) => request_fields::request_coding(ordered.iter().map(|(name, value)| (name.as_str(), value.as_str()))),
+            None => request_fields::request_coding(
+                self.upstream.headers.iter().map(|(name, value)| (name.as_str(), value.as_str())),
+            ),
+        };
+        Some(request_fields::read(&rules, body, coding))
     }
 }
 
@@ -448,12 +474,14 @@ fn attest(fd: i32, lock: &Mutex<()>, spki: &[u8], nonce: &[u8]) -> Result<Vec<u8
 }
 
 /// Signs the statement and returns the trailer that carries it. `turn` is set for a v4 statement:
-/// the rules of the WebSocket connection and the request's context value.
+/// the rules of the WebSocket connection and the request's context value. `request_fields` makes
+/// it v5, or v6 with `turn`.
 fn attested_trailer(
     ctx: &Ctx,
     fields: &StatementFields,
     extracted: Option<&Extracted>,
     turn: Option<(&Rules, &str)>,
+    request_fields: Option<&[Field]>,
 ) -> Result<String, String> {
     if !no_crlf(fields.resp_content_type) {
         return Err("上游 content-type 含非法 CR/LF".into());
@@ -461,13 +489,18 @@ fn attested_trailer(
     let nonce = B64
         .decode(fields.nonce_b64)
         .map_err(|e| format!("nonce base64: {}", e))?;
-    let (version, statement) = match (extracted, turn) {
-        (Some(x), Some((rules, context))) => (
+    let (version, statement) = match (extracted, turn, request_fields) {
+        (Some(x), Some((rules, context)), Some(found)) => (
+            6,
+            build_v6_statement(fields, x, &rules.message_rule, &rules.context_rule, context, found),
+        ),
+        (Some(x), Some((rules, context)), None) => (
             4,
             build_v4_statement(fields, x, &rules.message_rule, &rules.context_rule, context),
         ),
-        (Some(x), None) => (3, build_v3_statement(fields, x)),
-        (None, _) => (2, statement_base(DOMAIN_V2, fields).into_bytes()),
+        (Some(x), None, Some(found)) => (5, build_v5_statement(fields, x, found)),
+        (Some(x), None, None) => (3, build_v3_statement(fields, x)),
+        (None, _, _) => (2, statement_base(DOMAIN_V2, fields).into_bytes()),
     };
     let sig = ctx.sk.sign(&statement).to_bytes();
     let t_nsm = Instant::now();
@@ -502,6 +535,12 @@ fn attested_trailer(
         trailer["context_rule"] = json!(rules.context_rule);
         trailer["request_context"] = json!(context);
     }
+    if let Some(found) = request_fields.filter(|_| version >= 5) {
+        trailer["request_fields"] = found
+            .iter()
+            .map(|field| json!({ "rule": field.rule, "value": field.value }))
+            .collect();
+    }
     Ok(trailer.to_string())
 }
 
@@ -516,6 +555,7 @@ fn write_attested_trailer(
     req_body_hex: &str,
     resp_body_hex: &str,
     extracted: Option<&Extracted>,
+    request_fields: Option<&[Field]>,
 ) -> Result<(), String> {
     let fields = StatementFields {
         nonce_b64: &head.nonce,
@@ -527,7 +567,7 @@ fn write_attested_trailer(
         request_body_sha256_hex: req_body_hex,
         response_body_sha256_hex: resp_body_hex,
     };
-    let trailer = attested_trailer(ctx, &fields, extracted, None)?;
+    let trailer = attested_trailer(ctx, &fields, extracted, None, request_fields)?;
     write_frame(s, RESP_TRAILER, trailer.as_bytes()).map_err(|e| format!("写 RESP_TRAILER: {e}"))
 }
 
@@ -565,7 +605,8 @@ impl WebSocket {
             rules,
             extract.and_then(|e| e.model.clone()),
             extract.and_then(|e| e.text.clone()),
-        );
+        )
+        .with_request_rules(head.request_rules());
         let session = ws_session::open(control, tls, &request, turns)?;
         Ok(session.map(|(session, content_type)| WebSocket {
             head,
@@ -589,7 +630,13 @@ impl WebSocket {
                 response_body_sha256_hex: &turn.response_sha256,
             };
             ctx.m.websocket_turns.fetch_add(1, Ordering::Relaxed);
-            attested_trailer(ctx, &fields, Some(&turn.extracted), Some((rules, &turn.request_context)))
+            attested_trailer(
+                ctx,
+                &fields,
+                Some(&turn.extracted),
+                Some((rules, &turn.request_context)),
+                turn.request_fields.as_deref(),
+            )
         })
     }
 }
@@ -705,6 +752,7 @@ fn handle(
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect()
         });
+        let request_fields = head.request_fields(&body);
         let (response, resp_body_hex, extracted, content_type) = {
             let mut sink = AttestedH2Sink {
                 control: s,
@@ -748,6 +796,7 @@ fn handle(
             &req_body_hex,
             &resp_body_hex,
             extracted.as_ref(),
+            request_fields.as_deref(),
         )?;
         return Ok(None);
     }
@@ -817,6 +866,8 @@ fn handle(
     tls.write_all(&body)
         .map_err(|e| format!("TLS 写请求体失败: {}", e))?;
     tls.flush().ok();
+    // Read once the request is on its way: the upstream takes longer to answer than this does.
+    let request_fields = head.request_fields(&body);
 
     // The complete request has already crossed the TLS stream. If the peer now
     // closes before a valid HTTP status line, its execution outcome is unknown:
@@ -878,6 +929,7 @@ fn handle(
         &req_body_hex,
         &resp_body_hex,
         extracted.as_ref(),
+        request_fields.as_deref(),
     )?;
     Ok(None)
 }

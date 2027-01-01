@@ -1,6 +1,6 @@
 # proof-of-observation — 出口自证(总纲)
 
-一个 AWS Nitro enclave:在飞地内终结上游 TLS、流式哈希响应、对一份 `tee-exchange-v2` / `v3` / `v4` 字段分解声明做
+一个 AWS Nitro enclave:在飞地内终结上游 TLS、流式哈希响应、对一份 `tee-exchange-v2` 至 `v6` 字段分解声明做
 Ed25519 签名,并用 NSM attestation 把签名公钥 + PCR0 绑定到 AWS Nitro 根 —— 让用户能**自己验证**:
 拿到的响应确实来自指定上游、且字节未被篡改,**无需信任中转方**。
 
@@ -25,7 +25,9 @@ Ed25519 签名,并用 NSM attestation 把签名公钥 + PCR0 绑定到 AWS Nitro
 2. 飞地经 vsock-proxy 建 TLS 直连上游(用**编入镜像的 CA bundle** 校验真证书),发 HTTP 请求。
 3. **边读边喂哈希、不缓冲整段**,流式把响应转发回父实例。v3 请求里飞地先解开上游的 `Content-Encoding`(gzip / deflate / br / zstd),
    对解开后的字节哈希并转发,同时按父实例传来的规则从 SSE 里取模型 ID 和回答文字。
-4. 按 `tee-exchange-v2` / `tee-exchange-v3` 规范构建字段分解声明 → 用飞地私钥(开机生成、**永不出飞地**)签 → 取**绑入本次 nonce** 的 attestation。
+   父实例还传了请求字段规则时,飞地在请求发出后按规则从请求体里读值(请求体带 `Content-Encoding` 就先解开,和上游读到的一样),
+   规则和读到的值一起签进 `tee-exchange-v5`。
+4. 按 `tee-exchange-v2` / `tee-exchange-v3` / `tee-exchange-v5` 规范构建字段分解声明 → 用飞地私钥(开机生成、**永不出飞地**)签 → 取**绑入本次 nonce** 的 attestation。
 5. 回 attestation + 响应 + 签名声明(proof)。
 
 上游接口走 WebSocket 时,一条连接承载多轮对话:飞地终结 TLS、自己发握手请求,之后两个方向的字节照原样转发,同时读出其中的
@@ -46,6 +48,9 @@ Ed25519 签名,并用 NSM attestation 把签名公钥 + PCR0 绑定到 AWS Nitro
 [`proof-of-observation-protocol-v1.md`](proof-of-observation-protocol-v1.md) §5.5)。凭证头(`Authorization`)**不进签名**。
 v4 另加 `message-rule`、`context-rule`、`request-context`:哪些消息属于回答、怎样算结束,以及这轮请求接在上游哪条回答之后
 (空 = 请求自带全部内容)。每份 v4 证明只覆盖一轮,前文由那几轮自己的证明覆盖(§5.6)。
+v5 / v6 在 v3 / v4 之后对每条请求字段规则再加 `request-field-rule`、`request-field-value`:飞地从它发给上游的请求体里按规则
+读到的值(例如思考强度 `output_config.effort`;没带的字段是 `absent`)。中转改写过请求时 `request-body-sha256` 用户核对不了,
+这几项可以直接和自己设的对照;它说明的是发给上游的请求里写了什么,不说明上游怎样执行(§5.7)。
 中转改过响应(例如消息 ID)时整包哈希对不上,但 v3 的模型 ID 和回答文字仍可单独核对;验证器只认它自己表里的规则。
 残余风险(headers / query 不绑定)见 [`tee-signing-v2-design.md`](tee-signing-v2-design.md) §9。
 

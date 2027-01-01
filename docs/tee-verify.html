@@ -1256,13 +1256,55 @@ const statementBytes=(lines)=>te.encode(lines.map(l=>l+'\n').join(''));
 function buildV3Statement(t){ return statementBytes(extractedLines(SIGNING_DOMAIN_V3,t)); }
 // v4 = v3 的各行(握手的方法/状态/content-type、这一轮的请求消息、写成 SSE 的回答),再加三行规则。
 const SIGNING_DOMAIN_V4 = 'tee-exchange-v4';
-function buildV4Statement(t){
-  return statementBytes([
-    ...extractedLines(SIGNING_DOMAIN_V4,t),
+function turnLines(domain,t){
+  return [
+    ...extractedLines(domain,t),
     'message-rule='+String(t.message_rule||''),
     'context-rule='+String(t.context_rule||''),
     'request-context='+String(t.request_context||''),
-  ]);
+  ];
+}
+function buildV4Statement(t){ return statementBytes(turnLines(SIGNING_DOMAIN_V4,t)); }
+// v5 = v3、v6 = v4 的各行,再对每条请求字段规则加两行:规则、飞地从它发给上游的请求体里读到的值(enclave/src/request_fields.rs)。
+// 本页不重算这些值(用户手里没有网关发给上游的那份请求体),只读签名覆盖的值并核对规则。
+const SIGNING_DOMAIN_V5 = 'tee-exchange-v5', SIGNING_DOMAIN_V6 = 'tee-exchange-v6';
+const REQUEST_FIELD_MAX_RULES = 16, REQUEST_FIELD_MAX_RULE_LEN = 256;
+const REQUEST_FIELD_RULE = /^(?:\/(?:[\x21-\x2e\x30-\x7d]|~[01])*)+$/;
+const REQUEST_FIELD_VALUE = /^(?:absent|ambiguous|unreadable|null|true|false|object|array|number:[0-9eE+.-]{1,40}|string:[\x20-\x7e]{0,128}|string-sha256:[0-9a-f]{64})$/;
+// proof 里的请求字段是不是飞地会签出来的写法。规则和值都不含换行,所以重建声明时各行的边界只有一种读法。
+function validRequestFields(fields){
+  if(!Array.isArray(fields)||fields.length===0||fields.length>REQUEST_FIELD_MAX_RULES) return false;
+  const seen=new Set();
+  for(const f of fields){
+    if(f===null||typeof f!=='object'||typeof f.rule!=='string'||typeof f.value!=='string') return false;
+    if(f.rule.length>REQUEST_FIELD_MAX_RULE_LEN||!REQUEST_FIELD_RULE.test(f.rule)||!REQUEST_FIELD_VALUE.test(f.value)||seen.has(f.rule)) return false;
+    seen.add(f.rule);
+  }
+  return true;
+}
+function requestFieldLines(t){
+  return (validRequestFields(t.request_fields)?t.request_fields:[]).flatMap(f=>['request-field-rule='+f.rule,'request-field-value='+f.value]);
+}
+function buildV5Statement(t){ return statementBytes([...extractedLines(SIGNING_DOMAIN_V5,t), ...requestFieldLines(t)]); }
+function buildV6Statement(t){ return statementBytes([...turnLines(SIGNING_DOMAIN_V6,t), ...requestFieldLines(t)]); }
+// 本页认可的请求字段规则(按签名覆盖的 host + path),每条单独认可:一条规则只是请求体里的一个位置。
+const ACCEPTED_REQUEST_FIELD_RULES = {
+  'api.anthropic.com': {
+    '/v1/messages': [
+      '/output_config/effort',
+      '/messages/*/output_config/effort',
+      '/thinking/type',
+      '/thinking/budget_tokens',
+      '/max_tokens',
+    ],
+  },
+};
+// 规则写成用户认得的字段名:数组下标和 "*" 写成 [0]、[*],其余用点连接。
+function requestFieldName(rule){
+  return String(rule).split('/').slice(1)
+    .map(token=>token.replaceAll('~1','/').replaceAll('~0','~'))
+    .map((token,i)=>(token==='*'||/^(0|[1-9][0-9]*)$/.test(token))?'['+token+']':(i===0?'':'.')+token)
+    .join('');
 }
 // v4 的两条规则:哪些消息属于回答、接在哪条回答后面。不认可就是失败:换一条漏掉部分消息的规则,整包哈希照样对得上。
 const ACCEPTED_TURN_RULES = {
@@ -1500,7 +1542,8 @@ async function runChecks(bundle, trust, nonceField){
   let valid=false, bodyOk=false, recomputed='—', sigErr='';
   try{
     if(hasResponseBody) recomputed=bytesToHex(await sha256(b64ToBytes(bundle.responseBody_b64)));
-    const statement=t.v===4?buildV4Statement(t):t.v===3?buildV3Statement(t):buildV2Statement(t);
+    if((t.v===5||t.v===6)&&!validRequestFields(t.request_fields)) throw new Error(L('证明里的请求字段写法不合法','the request fields in the proof are not written the way the enclave writes them'));
+    const statement=t.v===6?buildV6Statement(t):t.v===5?buildV5Statement(t):t.v===4?buildV4Statement(t):t.v===3?buildV3Statement(t):buildV2Statement(t);
     const pk=await importSpkiB64(t.public_key);
     valid=await edVerify(pk,t.signature,statement);
     bodyOk=hasResponseBody && recomputed===t.response_body_sha256;
@@ -1511,9 +1554,22 @@ async function runChecks(bundle, trust, nonceField){
   const fresh = fTimeValid===null ? 'na' : (fChainOk ? (fTimeValid?'ok':'expired') : 'na');
   const servedModel=extractServedModel(bundle.responseBody_b64);
   // v4:长连接上的一轮。
-  const turnRules=t.v===4?(ACCEPTED_TURN_RULES[String(t.upstream_host||'').toLowerCase()]||{})[t.upstream_path]:undefined;
-  const turn=t.v!==4?null:{context:String(t.request_context||''), ok:valid&&!!turnRules&&t.message_rule===turnRules.message&&t.context_rule===turnRules.context};
-  const respOk=valid&&(hasResponseBody?bodyOk:true)&&(!turn||turn.ok);
+  const isTurn=t.v===4||t.v===6;
+  const turnRules=isTurn?(ACCEPTED_TURN_RULES[String(t.upstream_host||'').toLowerCase()]||{})[t.upstream_path]:undefined;
+  const turn=!isTurn?null:{context:String(t.request_context||''), ok:valid&&!!turnRules&&t.message_rule===turnRules.message&&t.context_rule===turnRules.context};
+  // v5 / v6:请求参数。只读签名覆盖的值;规则逐条核对,一条都不认可 = 不核对(不算失败);认可的规则读不出值 = 失败。
+  let request=null;
+  if(t.v===5||t.v===6){
+    const acceptedRules=(ACCEPTED_REQUEST_FIELD_RULES[String(t.upstream_host||'').toLowerCase()]||{})[String(t.upstream_path||'').split('?')[0]]||[];
+    const known=(valid&&validRequestFields(t.request_fields)?t.request_fields:[]).filter(f=>acceptedRules.includes(f.rule));
+    const unread=known.find(f=>f.value==='unreadable'||f.value==='ambiguous')||null;
+    const valueOf=(rule)=>{const f=known.find(x=>x.rule===rule);return f?f.value:undefined;};
+    const top=valueOf('/output_config/effort'), last=valueOf('/messages/*/output_config/effort');
+    request={known, unread, skip:valid&&known.length===0, ok:valid&&known.length>0&&!unread,
+      differs:top!==undefined&&last!==undefined&&last!=='absent'&&last!==top?{top,last}:null};
+  }
+  const requestPass=!request||request.ok||request.skip;
+  const respOk=valid&&(hasResponseBody?bodyOk:true)&&(!turn||turn.ok)&&requestPass;
   // v3:模型 ID 与回答文字。规则须是本页认可的那条,再用同一规则从你收到的响应里重算、与签名覆盖的值比对。
   let answer=null;
   if(t.v>=3&&(t.response_model||t.response_text_sha256)){
@@ -1529,7 +1585,7 @@ async function runChecks(bundle, trust, nonceField){
       ok:!!t.response_model&&!!t.response_text_sha256&&modelOk&&textOk};
   }
   // 整包哈希对不上、但模型 ID 和回答文字都验过:网关改过响应的其他部分(例如消息 ID)。
-  const answerOnly=!!(answer&&answer.ok&&valid&&hasResponseBody&&!bodyOk&&(!turn||turn.ok));
+  const answerOnly=!!(answer&&answer.ok&&valid&&hasResponseBody&&!bodyOk&&(!turn||turn.ok)&&requestPass);
   const esc=s=>String(s).replace(/[<&]/g,c=>c==='<'?'&lt;':'&amp;');
   const none=()=>L('(无)','(none)');
 
@@ -1749,18 +1805,56 @@ async function runChecks(bundle, trust, nonceField){
     .concat(turn?[{n:3+(answer?(answer.modelSigned?1:0)+(answer.textSigned?1:0):0), ok:turn.ok, title:L('签名覆盖的是完整的一轮吗?','Does the signature cover the whole turn?'),
         line:!turn.ok?L('签名里的消息规则不是本页认可的(可能漏掉了部分回答) → <b>不可信 ✗</b>','The signed message rule is not one this page accepts, so part of the answer may be missing → <b>not trusted ✗</b>')
           :turn.context?L('长连接上的一轮:请求只带新增内容,接在上游的回答 <b>','One turn on a kept connection: the request carries only what is new and goes on from the upstream answer <b>')+esc(turn.context)+L('</b> 之后;前文由那一轮自己的证明覆盖 ✓','</b>; what came before is covered by that turn\'s own proof ✓')
-          :L('长连接上的一轮:请求自带全部内容 ✓','One turn on a kept connection: the request carries everything ✓')}]:[]),
+          :L('长连接上的一轮:请求自带全部内容 ✓','One turn on a kept connection: the request carries everything ✓')}]:[])
+    .concat(request?[{n:3+(answer?(answer.modelSigned?1:0)+(answer.textSigned?1:0):0)+(turn?1:0), ok:request.ok, skip:request.skip, title:L('发给上游的请求里,思考强度等参数是什么?','What did the request sent upstream say (effort and the like)?'),
+        line:!valid?L('声明验签未通过 → <b>不可信 ✗</b>','The statement signature failed → <b>not trusted ✗</b>')
+          :request.skip?L('签名里的请求字段规则不是本页认可的 → <b>未核对</b>','The signed request-field rules are not ones this page accepts → <b>not checked</b>')
+          :request.unread?(request.unread.value==='unreadable'
+            ?L('TEE读不出它发给上游的请求体 → <b>无法确认 ✗</b>','The TEE could not read the request body it sent upstream → <b>cannot be confirmed ✗</b>')
+            :L('请求里 <b>','In the request, a member on the way to <b>')+esc(requestFieldName(request.unread.rule))+L('</b> 所在的路径有成员重复出现,上游按哪一个执行 → <b>无法确认 ✗</b>','</b> is given twice, so which one the upstream used → <b>cannot be confirmed ✗</b>'))
+          :L('TEE从它发给上游的请求里读到(签名覆盖):','Read by the TEE from the request it sent upstream (covered by the signature): ')+requestFieldsHtml(request.known)
+            +(request.differs?L(' <b>注意:对话里最后一条档位指令与顶层不同</b>',' <b>Note: the last effort directive in the conversation differs from the top-level value</b>'):'')
+            +L(' ✓。网关改写过请求时你核对不了请求哈希,这几项可以直接和你自己设的对照。',' ✓. When the gateway rewrote the request you cannot compare the request hash; these you can compare with what you set yourself.')}]:[]),
     modals:cModals,
     soft: null,
     produces: !valid ? (sigErr?(L('验签异常:','verification error: ')+esc(sigErr)):L('签名未通过 → 来源与内容都无法确认。','signature failed; source and content cannot be trusted.'))
       : turn&&!turn.ok ? L('签名里的消息规则不被认可 → 不能确认这就是完整的回答。','the signed message rule is not accepted, so this may not be the whole answer.')
+      : !requestPass ? L('TEE读不出发给上游的请求参数 → 不能确认思考强度等参数。','the TEE could not read the request parameters it sent upstream, so effort and the like cannot be confirmed.')
       : !hasResponseBody ? L('声明验签通过:host / nonce / 响应哈希确由TEE签出;但你<b>没贴响应正文</b>,无法证明看到的字节 == 这个哈希。','statement signature passed: host / nonce / response hash were signed by the TEE, but <b>no response body was provided</b>, so the page cannot prove the bytes you saw match that hash.')
       : bodyOk ? (L('得到 <b>可信回答</b> —— ','Result: <b>trusted response</b>. ')+signedFacts+L('已完成核验。',' verified.'))
       : answerOnly ? L('整包哈希对不上:网关改过响应的其他部分(例如消息 ID)。模型 ID <b>','The full-body hash does not match: the gateway changed other parts of the response (for example message IDs). The model ID <b>')+esc(answer.model)+L('</b> 和回答文字与TEE签名一致,没有被改。','</b> and the answer text match the TEE signature and were not changed.')
       : L('响应正文哈希 ≠ 签名覆盖值 → 这段被改过了。','response-body hash does not match the signed value; this response was modified.')};
 
   const stages=[stageA, stageB, stageC];
-  return {ok:stages.every(s=>s.ok), stages, fresh, mode:hasResponseBody?'full':'proof-only', servedModel, host, pcr0:attPcr0||t.pcr0||'', answer, answerOnly, turn, v3:t.v>=3};
+  return {ok:stages.every(s=>s.ok), stages, fresh, mode:hasResponseBody?'full':'proof-only', servedModel, host, pcr0:attPcr0||t.pcr0||'', answer, answerOnly, turn, request, v3:t.v>=3};
+}
+
+// 请求字段给人看的写法:认得的规则带中文名,值里的 absent 是「未传递」。
+const REQUEST_FIELD_LABELS = {
+  '/output_config/effort': ['思考强度','Effort'],
+  '/messages/*/output_config/effort': ['对话内最后一条档位指令','Last effort directive in the conversation'],
+  '/thinking/type': ['思考模式','Thinking'],
+  '/thinking/budget_tokens': ['思考预算','Thinking budget'],
+  '/max_tokens': ['输出上限','Max output tokens'],
+};
+function requestFieldText(value){
+  if(value==='absent') return L('未传递','not sent');
+  if(value.startsWith('string:')) return value.slice(7);
+  if(value.startsWith('number:')) return value.slice(7);
+  if(value.startsWith('string-sha256:')) return L('(较长或含非 ASCII 字符的字符串,SHA-256 ','(a long or non-ASCII string, SHA-256 ')+value.slice(14,26)+'…)';
+  return value;
+}
+function requestFieldsText(fields){
+  return fields.map(f=>{
+    const label=REQUEST_FIELD_LABELS[f.rule];
+    return (label?L(label[0],label[1])+' ':'')+requestFieldName(f.rule)+' = '+requestFieldText(f.value);
+  }).join(L('；','; '));
+}
+function requestFieldsHtml(fields){
+  return fields.map(f=>{
+    const label=REQUEST_FIELD_LABELS[f.rule];
+    return (label?escHtml(L(label[0],label[1]))+' ':'')+'<code>'+escHtml(requestFieldName(f.rule))+'</code> = <b>'+escHtml(requestFieldText(f.value))+'</b>';
+  }).join(L('；','; '));
 }
 
 // ───────── UI ─────────
@@ -1779,7 +1873,7 @@ const I18N={
     step1:'存下响应材料(response.sse / response.multipart)', step2:'贴 / 拖进下面的框', step3:'点「验证」,看顶部结论',
     localBadge:'🔒 纯本地运行 · 全程无网络请求(DevTools「Network」可核)· 可断网用',
     howSummary:'技术上怎么做到的?',
-    howNote:'验证 <span class="term" title="可信执行环境(Trusted Execution Environment)· 本页实例 = AWS Nitro Enclaves —— 代码与签名密钥跑在隔离硬件里,机器管理员不能取出密钥或伪造签名">TEE</span>(AWS Nitro Enclaves)的 attestation 链到 AWS 根、PCR0 匹配审计镜像;再用文档背书的公钥对<b>字段分解声明</b>(路由/来源明文可还原 + 请求体/响应体各自 sha256;v3 声明另含模型 ID 与回答文字哈希)做 Ed25519 验签。纯前端 WebCrypto,零依赖、无网络。',
+    howNote:'验证 <span class="term" title="可信执行环境(Trusted Execution Environment)· 本页实例 = AWS Nitro Enclaves —— 代码与签名密钥跑在隔离硬件里,机器管理员不能取出密钥或伪造签名">TEE</span>(AWS Nitro Enclaves)的 attestation 链到 AWS 根、PCR0 匹配审计镜像;再用文档背书的公钥对<b>字段分解声明</b>(路由/来源明文可还原 + 请求体/响应体各自 sha256;v3 声明另含模型 ID 与回答文字哈希;v5 声明再加TEE从它发给上游的请求里读到的几个字段,例如思考强度)做 Ed25519 验签。纯前端 WebCrypto,零依赖、无网络。',
     loadTitle:'把你收到的响应放进来',
     dropText:'把 <b>response.sse</b> / <b>response.multipart</b> 文件拖到这里，或点此选择',
     pasteLabel:'或直接粘贴完整响应(连 curl 命令一起贴也行)',
@@ -1834,6 +1928,9 @@ const I18N={
     checkTurnOk:'签名覆盖完整的一轮', checkTurnWholeDetail:'长连接上的一轮，请求自带全部内容', checkTurnContinuesDetail:(id)=>'长连接上的一轮，请求只带新增内容，接在上游的回答 '+id+' 之后；前文由那一轮自己的证明覆盖',
     checkTurnBad:'这一轮的范围未通过', checkTurnBadDetail:'签名里的消息规则不是本页认可的，可能漏掉了部分回答',
     checkAnswerSkipped:'模型 ID 与回答文字未核对', checkAnswerSkippedDetail:'签名里的提取规则不是本页认可的规则，本页不替它背书；其他检查项不受影响',
+    checkRequestOk:'请求参数已验证', checkRequestOkDetail:(list)=>'可信环境发给上游的请求里：'+list+'（签名覆盖，可以和你自己设的对照）', checkRequestDiffers:'。注意：对话里最后一条档位指令与顶层不同',
+    checkRequestBad:'请求参数未通过', checkRequestUnreadableDetail:'可信环境读不出它发给上游的请求体，思考强度等参数无法确认', checkRequestAmbiguousDetail:(name)=>'发给上游的请求里 '+name+' 所在的路径有成员重复出现，上游按哪一个执行无法确认',
+    checkRequestSkipped:'请求参数未核对', checkRequestSkippedDetail:'签名里的请求字段规则不是本页认可的规则，本页不替它背书；其他检查项不受影响',
     checkHashChangedDetail:'网关改过响应的其他部分（例如消息 ID、工具调用 ID），整包字节与签名覆盖的不一致；模型 ID 和回答文字见下面两项',
     answerOnlyTitle:'模型 ID 与回答文字已验证', answerOnlyBadge:'响应有改动', answerOnlyBadgeSub:'整包哈希不一致',
     answerOnlyLead:(host)=>'这条响应来自 '+host+'。网关改过响应里的部分内容（例如消息 ID），所以整包哈希对不上；模型 ID 和回答文字与 TEE 签名一致，没有被改。',
@@ -1893,7 +1990,7 @@ const I18N={
     step1:'Save the response material (response.sse / response.multipart)', step2:'Paste or drop it below', step3:'Click Verify and read the result',
     localBadge:'🔒 Local-only · no network requests (check DevTools Network) · works offline',
     howSummary:'How does this work?',
-    howNote:'The page verifies the <span class="term" title="Trusted Execution Environment. Here: AWS Nitro Enclaves, where code and signing keys run in isolated hardware.">TEE</span> attestation chain to the AWS root, checks PCR0 against the audited image, then verifies the signed statement with Ed25519. The statement binds the route/source fields and request/response SHA-256 hashes; a v3 statement also binds the model ID and an answer-text hash. Pure frontend WebCrypto, no dependencies, no network.',
+    howNote:'The page verifies the <span class="term" title="Trusted Execution Environment. Here: AWS Nitro Enclaves, where code and signing keys run in isolated hardware.">TEE</span> attestation chain to the AWS root, checks PCR0 against the audited image, then verifies the signed statement with Ed25519. The statement binds the route/source fields and request/response SHA-256 hashes; a v3 statement also binds the model ID and an answer-text hash, and a v5 statement a few fields the TEE read from the request it sent upstream, such as the reasoning effort. Pure frontend WebCrypto, no dependencies, no network.',
     loadTitle:'Drop in the response you received',
     dropText:'Drop <b>response.sse</b> / <b>response.multipart</b> here, or click to choose',
     pasteLabel:'Or paste the complete response, curl command included if needed',
@@ -1948,6 +2045,9 @@ const I18N={
     checkTurnOk:'The signature covers the whole turn', checkTurnWholeDetail:'One turn on a kept connection; the request carries everything', checkTurnContinuesDetail:(id)=>'One turn on a kept connection; the request carries only what is new and goes on from the upstream answer '+id+', which that turn\'s own proof covers',
     checkTurnBad:'The scope of this turn did not verify', checkTurnBadDetail:'The signed message rule is not one this page accepts, so part of the answer may be missing',
     checkAnswerSkipped:'Model ID and answer text not checked', checkAnswerSkippedDetail:'The extraction rules in the signature are not ones this page accepts, so the page does not vouch for them; the other checks are unaffected',
+    checkRequestOk:'Request parameters verified', checkRequestOkDetail:(list)=>'In the request the trusted environment sent upstream: '+list+' (covered by the signature; compare with what you set)', checkRequestDiffers:'. Note: the last effort directive in the conversation differs from the top-level value',
+    checkRequestBad:'Request parameters check failed', checkRequestUnreadableDetail:'The trusted environment could not read the request body it sent upstream, so effort and the like cannot be confirmed', checkRequestAmbiguousDetail:(name)=>'In the request sent upstream a member on the way to '+name+' is given twice, so which one the upstream used cannot be confirmed',
+    checkRequestSkipped:'Request parameters not checked', checkRequestSkippedDetail:'The request-field rules in the signature are not ones this page accepts, so the page does not vouch for them; the other checks are unaffected',
     checkHashChangedDetail:'The gateway changed other parts of the response (for example message or tool-call IDs), so the full body does not match the signed hash; see the model ID and answer-text checks below',
     answerOnlyTitle:'Model ID and answer text verified', answerOnlyBadge:'Response modified', answerOnlyBadgeSub:'Full-body hash differs',
     answerOnlyLead:(host)=>'This response came from '+host+'. The gateway changed part of the response (for example message IDs), so the full-body hash does not match; the model ID and answer text match the TEE signature and were not changed.',
@@ -2699,6 +2799,12 @@ async function runVerification(options={}){
   }
   if(res.turn) resultChecks.push(res.turn.ok?{ok:true,title:tt('checkTurnOk'),detail:res.turn.context?tt('checkTurnContinuesDetail',res.turn.context):tt('checkTurnWholeDetail')}
     :{ok:false,title:tt('checkTurnBad'),detail:tt('checkTurnBadDetail')});
+  if(res.request){
+    const request=res.request;
+    resultChecks.push(request.skip?{skip:true,title:tt('checkRequestSkipped'),detail:tt('checkRequestSkippedDetail')}
+      :request.ok?{ok:true,title:tt('checkRequestOk'),detail:tt('checkRequestOkDetail',requestFieldsText(request.known))+(request.differs?tt('checkRequestDiffers'):'')}
+      :{ok:false,title:tt('checkRequestBad'),detail:request.unread&&request.unread.value==='ambiguous'?tt('checkRequestAmbiguousDetail',requestFieldName(request.unread.rule)):tt('checkRequestUnreadableDetail')});
+  }
   // 模型 ID 以签名覆盖、且与收到的响应一致的为准;否则显示响应自报的(标为「声称」)。
   const shownModel=answer&&answer.modelOk?answer.model:servedModel;
   if(res.answerOnly){

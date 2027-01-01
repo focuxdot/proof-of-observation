@@ -23,6 +23,7 @@
 // comes before its request, a second request, a message outside a turn.
 
 use crate::extract::{Extracted, Extractor};
+use crate::request_fields::{self, Field};
 use crate::statement::hex;
 use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde_json::Value;
@@ -98,19 +99,28 @@ pub struct Signable {
     pub request_context: String,
     pub response_sha256: String,
     pub extracted: Extracted,
+    /// What the request rules found in the request message (a v6 statement); `None` without rules.
+    pub request_fields: Option<Vec<Field>>,
 }
 
 pub struct Turns {
     rules: Rules,
     model_rule: Option<String>,
     text_rule: Option<String>,
+    request_rules: Option<Vec<request_fields::Rule>>,
     open: Option<Turn>,
+}
+
+/// The request of a turn once it was sent.
+struct Request {
+    sha256: String,
+    context: String,
+    fields: Option<Vec<Field>>,
 }
 
 struct Turn {
     nonce: String,
-    /// The request's hash and context once it was sent.
-    request: Option<(String, String)>,
+    request: Option<Request>,
     hash: Sha256,
     bytes: usize,
     extractor: Extractor,
@@ -122,8 +132,15 @@ impl Turns {
             rules,
             model_rule,
             text_rule,
+            request_rules: None,
             open: None,
         }
+    }
+
+    /// Rules to read from every request message (request_fields.rs).
+    pub fn with_request_rules(mut self, request_rules: Option<Vec<request_fields::Rule>>) -> Turns {
+        self.request_rules = request_rules;
+        self
     }
 
     pub fn rules(&self) -> &Rules {
@@ -156,7 +173,12 @@ impl Turns {
             .filter(|turn| turn.request.is_none())
             .ok_or("request outside a turn")?;
         let context = string_member(message, &self.rules.context_rule[1..])?.unwrap_or_default();
-        turn.request = Some((hex(&Sha256::digest(message)), context));
+        turn.request = Some(Request {
+            sha256: hex(&Sha256::digest(message)),
+            context,
+            // A message is what the upstream reads: the connection's own coding is undone before.
+            fields: self.request_rules.as_ref().map(|rules| request_fields::read(rules, message, Ok(None))),
+        });
         Ok(())
     }
 
@@ -187,13 +209,14 @@ impl Turns {
             return Ok(None);
         }
         let turn = self.open.take().expect("checked above");
-        let (request_sha256, request_context) = turn.request.expect("checked above");
+        let request = turn.request.expect("checked above");
         Ok(Some(Signable {
             nonce: turn.nonce,
-            request_sha256,
-            request_context,
+            request_sha256: request.sha256,
+            request_context: request.context,
             response_sha256: hex(&turn.hash.finalize()),
             extracted: turn.extractor.finish(),
+            request_fields: request.fields,
         }))
     }
 }

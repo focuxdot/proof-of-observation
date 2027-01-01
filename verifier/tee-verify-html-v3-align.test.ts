@@ -6,7 +6,8 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { ACCEPTED_EXTRACT_RULES, ACCEPTED_TURN_RULES } from './tee-verify-core.ts';
+import { ACCEPTED_EXTRACT_RULES, ACCEPTED_REQUEST_FIELD_RULES, ACCEPTED_TURN_RULES, requestFieldName } from './tee-verify-core.ts';
+import { validRequestFields } from './signing.ts';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const html = readFileSync(join(root, 'docs/tee-verify.html'), 'utf8');
@@ -25,11 +26,17 @@ const page = new Function(
     grab(/const concat = \(a\)=>\{[^\n]*\};/),
     grab(/function pathNoQuery\(p\)\{[^}]*\}/),
     grab(/\/\/ <v3-extract>[\s\S]*?\/\/ <\/v3-extract>/),
-    'return { buildV3Statement, buildV4Statement, extractV3, ACCEPTED_EXTRACT_RULES, ACCEPTED_TURN_RULES };',
+    'return { buildV3Statement, buildV4Statement, buildV5Statement, buildV6Statement, extractV3, validRequestFields, requestFieldName,',
+    '  ACCEPTED_EXTRACT_RULES, ACCEPTED_TURN_RULES, ACCEPTED_REQUEST_FIELD_RULES };',
   ].join('\n'),
 )() as {
   buildV3Statement: (t: Record<string, unknown>) => Uint8Array;
   buildV4Statement: (t: Record<string, unknown>) => Uint8Array;
+  buildV5Statement: (t: Record<string, unknown>) => Uint8Array;
+  buildV6Statement: (t: Record<string, unknown>) => Uint8Array;
+  validRequestFields: (fields: unknown) => boolean;
+  requestFieldName: (rule: string) => string;
+  ACCEPTED_REQUEST_FIELD_RULES: unknown;
   extractV3: (body: Uint8Array, rules: { model: string | null; text: string | null }, ct: string) => Promise<Extraction>;
   ACCEPTED_EXTRACT_RULES: unknown;
   ACCEPTED_TURN_RULES: unknown;
@@ -99,8 +106,40 @@ describe('docs/tee-verify.html v3 statement and extraction == golden', () => {
     });
   }
 
+  const withFields = fx as unknown as { cases_v5: Array<Record<string, any>>; cases_v6: Array<Record<string, any>> };
+  for (const [build, cases] of [[page.buildV5Statement, withFields.cases_v5], [page.buildV6Statement, withFields.cases_v6]] as const) {
+    for (const c of cases) {
+      it(c.name, () => {
+        const statement = build({ ...c, ...c.expected, nonce: c.nonce_b64 });
+        expect(Buffer.from(statement).toString('utf8')).toBe(c.expected.statement);
+      });
+    }
+  }
+
   it('accepts the same rules as the CLI verifier', () => {
     expect(page.ACCEPTED_EXTRACT_RULES).toEqual(ACCEPTED_EXTRACT_RULES);
     expect(page.ACCEPTED_TURN_RULES).toEqual(ACCEPTED_TURN_RULES);
+    expect(page.ACCEPTED_REQUEST_FIELD_RULES).toEqual(ACCEPTED_REQUEST_FIELD_RULES);
+  });
+
+  it('reads request fields the way the CLI verifier does', () => {
+    const good = [{ rule: '/output_config/effort', value: 'string:max' }, { rule: '/messages/*/a~1b', value: 'absent' }];
+    for (const fields of [
+      good,
+      undefined,
+      [],
+      [{ rule: '/a', value: 'string:x\nrequest-field-rule=/b' }],
+      [{ rule: '/a', value: 'max' }],
+      [{ rule: 'a', value: 'absent' }],
+      [{ rule: '/a~2', value: 'absent' }],
+      [{ rule: '/a', value: 'absent' }, { rule: '/a', value: 'null' }],
+      Array.from({ length: 17 }, (_, i) => ({ rule: `/r${i}`, value: 'absent' })),
+    ]) {
+      expect(page.validRequestFields(fields)).toBe(validRequestFields(fields));
+    }
+    expect(page.validRequestFields(good)).toBe(true);
+    for (const rule of ['/output_config/effort', '/messages/*/output_config/effort', '/a~1b/0/c~0d']) {
+      expect(page.requestFieldName(rule)).toBe(requestFieldName(rule));
+    }
   });
 });

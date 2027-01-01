@@ -1,8 +1,8 @@
 # Proof-of-Observation Protocol, Version 1
 
 Status: **Draft Standard**
-Signing domains: `tee-exchange-v2`, `tee-exchange-v3` (§5.5), `tee-exchange-v4` (§5.6)
-Wire versions: `2`, `3`, `4`
+Signing domains: `tee-exchange-v2`, `tee-exchange-v3` (§5.5), `tee-exchange-v4` (§5.6), `tee-exchange-v5` and `tee-exchange-v6` (§5.7)
+Wire versions: `2`, `3`, `4`, `5`, `6`
 
 ## Abstract
 
@@ -107,6 +107,7 @@ threat model in full.
 | It was sent to the named **upstream endpoint**, for the model I asked for | `upstream-host` + `upstream-path` (signed) + model echoed in the verified response body; v3: `response-model` (§5.5) |
 | (v3) The answer text is the upstream's text, even if other parts of the response were changed | `response-text-sha256` (§5.5) |
 | The response answers **my** request, unmodified | `request-body-sha256` |
+| (v5, v6) A field I set in my request reached the upstream as I set it, even if the relay rewrote other parts of the request | `request-field-value` (§5.7) |
 | It is fresh, not a replayed old response | `nonce` bound into Evidence + short-lived attestation certificate |
 | (Not provided) Confidentiality of prompt/response | Out of scope; the proof carries digests only |
 
@@ -114,7 +115,7 @@ threat model in full.
 
 ### 5.1 Canonical byte layout
 
-The `tee-exchange-v2` Exchange Statement is a UTF-8 octet string of exactly nine lines (v3 adds four, §5.5; v4 three more, §5.6), each line —
+The `tee-exchange-v2` Exchange Statement is a UTF-8 octet string of exactly nine lines (v3 adds four, §5.5; v4 three more, §5.6; v5 and v6 two more for every request rule, §5.7), each line —
 **including the first (domain) line and the last** — terminated by a single LF
 (`0x0A`). There is no other whitespace, no CR, and no trailing octet after the
 final LF.
@@ -338,6 +339,65 @@ in one turn, an answer before its request, a message that is not a JSON object, 
 or context member given twice, a frame that violates RFC 6455 or RFC 7692, or an answer
 above 64 MiB.
 
+### 5.7 Versions 5 and 6: request fields (Normative)
+
+A relay that rewrites the request before it reaches the upstream leaves the user with a
+`request-body-sha256` that matches nothing the user holds. A v5 Statement is a v3
+Statement, and a v6 Statement a v4 Statement, that also states what the Attester read
+at given places in the request it sent: a field the user set can then be compared with
+the value that went out.
+
+**Layout.** The domain is `tee-exchange-v5` followed by the twelve lines of §5.5, or
+`tee-exchange-v6` followed by the fifteen lines of §5.6. Two lines follow for every
+request rule, in the order the relay gave the rules, each LF-terminated:
+
+```
+request-field-rule=<rule>\n
+request-field-value=<value>\n
+```
+
+There are 1 to 16 rules and none appears twice. A Verifier MUST treat a Statement with
+any other number of lines, or with a rule or value outside the grammar below, as a
+verification failure. Rules and values hold no CR or LF.
+
+**Rules.** The relay supplies them with the request (v6: when it opens the connection;
+they apply to the request message of every turn):
+
+```
+rule  = 1*( "/" token )        ; RFC 6901 JSON Pointer; every octet %x21-7E, at most 256 octets
+token = *char                  ; "~0" stands for "~" and "~1" for "/"; no other "~"
+```
+
+In an object a token names a member. In an array a token that is an index (`0`, or
+digits that do not start with `0`) names that element, and the token `*` names every
+element: the rule then gives the last element in which the rest of the rule leads to
+a value.
+
+**Reading.** The Attester reads the request body the way the upstream does: it undoes
+the coding named by the `Content-Encoding` header the request goes out with (gzip,
+deflate, br or zstd), accepts at most 64 MiB of decoded content, and parses that as one
+JSON document. `request-body-sha256` remains the digest of the octets on the wire. For
+v6 the body is the payload of the turn's request message.
+
+**Values.** What a rule finds is written as exactly one of:
+
+| Value | Meaning |
+|---|---|
+| `absent` | the rule leads to nothing: the request does not have the field |
+| `null`, `true`, `false` | the JSON literal |
+| `number:<text>` | a number: an integer that fits 64 bits in base 10, any other number as the shortest decimal form of the IEEE 754 double it was read as |
+| `string:<text>` | a string of at most 128 octets, each `%x20-7E` |
+| `string-sha256:<hex>` | any other string, as the lowercase hex SHA-256 of its UTF-8 octets |
+| `object`, `array` | a container; what it holds is not stated |
+| `ambiguous` | a member on the rule's way appears twice in one object; JSON readers differ in which one they take, so the Attester does not choose |
+| `unreadable` | the body could not be read: more than one `Content-Encoding` or one outside the four, a broken coding, more than 64 MiB, not a JSON document, or a value on a rule's way that the parser refuses. Every rule of the Statement then has this value |
+
+A value no rule leads to is checked for JSON syntax only.
+
+**What it states.** A value is what the request that left the Attester held at that
+place. It says nothing about how the upstream acted on it, and nothing about places no
+rule names. The rules are signed, so a Verifier sees which places were read.
+
 ## 6. Attestation Evidence
 
 Evidence is the TEE attestation that binds the Statement-signing key to attested
@@ -470,12 +530,15 @@ response stream) as a JSON object:
 }
 ```
 
-- `v` is `2` for a `tee-exchange-v2` Statement, `3` for `tee-exchange-v3` and `4` for
-  `tee-exchange-v4`. A Verifier MUST reject envelopes whose `v` it does not implement.
+- `v` is `2` for a `tee-exchange-v2` Statement, `3` for `tee-exchange-v3`, and so on up
+  to `6` for `tee-exchange-v6`. A Verifier MUST reject envelopes whose `v` it does not
+  implement.
 - A v3 envelope additionally carries `model_rule`, `response_model`, `text_rule`
   and `response_text_sha256` (each possibly empty) as reconstruction inputs for the
   §5.5 lines. A v4 envelope carries those and `message_rule`, `context_rule` and
-  `request_context`.
+  `request_context`. A v5 envelope is a v3 envelope, and a v6 envelope a v4 envelope,
+  with `request_fields`: an array of `{"rule": "...", "value": "..."}` objects in the
+  order of the §5.7 lines.
 - The fields `nonce`, `upstream_host`, `upstream_path`, `http_method`,
   `http_status`, `resp_content_type`, `request_body_sha256`,
   `response_body_sha256` are the **reconstruction inputs** for the §5 Statement,
@@ -589,9 +652,29 @@ and:
 13. A Verifier SHOULD report a non-empty `request-context`. The user can match it with the
     answer it names: that answer's own identifier, in the response with its own proof.
 
+### 8.9 Verify the request fields of a v5 or v6 proof
+
+A v5 proof is verified as a v3 proof and a v6 proof as a v4 proof (§8.1 to §8.8), with
+the §5.7 lines in the reconstructed Statement, and:
+
+14. Before §8.1, the Verifier MUST check that `request_fields` holds 1 to 16 entries, no
+    rule twice, each rule and value within the §5.7 grammar. Otherwise → **fail**.
+15. The Verifier MUST hold its own table of accepted request rules keyed by signed
+    `upstream-host` and `upstream-path`, and MUST NOT report the value of a rule that is
+    not in it as verified: a relay could otherwise point a rule at a place that means
+    something else. Each rule is accepted on its own, since a rule names one place
+    whatever other rules the Statement holds. When no rule is accepted the Verifier
+    SHOULD report "not checked" rather than fail.
+16. An accepted rule whose value is `unreadable` or `ambiguous` → **fail**: what the
+    upstream acted on cannot be told, and it MUST NOT be reported as `absent`.
+17. The Verifier does not recompute the values: the user does not hold the request the
+    Attester sent. It reports them, so that the user can compare them with what they
+    set. These checks do not depend on §8.2: they hold when the relay rewrote the request
+    or the response.
+
 ## 9. Versioning and Crypto Agility
 
-- The signing **domain string** (`tee-exchange-v2`, `-v3`, `-v4`) is the version and
+- The signing **domain string** (`tee-exchange-v2` to `-v6`) is the version and
   cross-protocol separator: it is the first line of every Statement, so a
   signature for one domain can never validate under another. Any change to the
   Statement layout, field set, normalization, or signature algorithm MUST change
@@ -728,7 +811,16 @@ covers at least:
   (127 levels and an underflowing number accepted, 128 levels and an overflowing
   number rejected);
 - v4 (`cases_v4`): a turn that goes on from an earlier answer, with a message that does
-  not belong to the answer and one that `skip` leaves out; and a request that carries everything, answered by an error.
+  not belong to the answer and one that `skip` leaves out; and a request that carries everything, answered by an error;
+- v5 (`cases_v5`): a field given at the top level and on array elements (the last one
+  counts), fields that are absent and a number; the same body under `Content-Encoding:
+  gzip`; a member given twice; a body that is not JSON; and containers, literals and
+  strings that are written as a digest;
+- v6 (`cases_v6`): a turn whose request message is read by request rules.
+
+For v5 and v6 the vectors state the expected `request_fields`. An Attester
+implementation MUST read exactly these values from the vector's request; a Verifier
+implementation reconstructs the Statement from them.
 
 A conforming implementation MUST, for every vector, produce a Statement whose
 octets equal the vector's expected octets exactly, and digests equal to the

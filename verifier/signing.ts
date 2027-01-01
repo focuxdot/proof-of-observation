@@ -1,8 +1,8 @@
-// 签名覆盖规范(v2 字段分解 + v3 模型 ID 与回答文字 + v4 WebSocket 上的一轮) —— the signing statements.
+// 签名覆盖规范(v2 字段分解 + v3 模型 ID 与回答文字 + v4 WebSocket 上的一轮 + v5/v6 请求里的字段) —— the signing statements.
 //
-// 飞地(Rust `enclave/src/statement.rs`、`extract.rs`)、本文件(verifier)、浏览器(docs/tee-verify.html)
+// 飞地(Rust `enclave/src/statement.rs`、`extract.rs`、`request_fields.rs`)、本文件(verifier)、浏览器(docs/tee-verify.html)
 // 三处必须**逐字节**产出同一份声明,否则验签必崩 —— 自证的承重墙。golden 向量锁死:`signing-vectors.json`
-// cases_v2 / cases_v3 / cases_v4 + `signing-vectors.test.ts` + 飞地 `statement.rs` 的 golden 测试。
+// cases_v2 … cases_v6 + `signing-vectors.test.ts` + 飞地 `statement.rs` 的 golden 测试。
 //
 // 路由/来源明文可还原、请求体/响应体各自哈希,一个 Ed25519 盖整份声明。
 //
@@ -148,13 +148,75 @@ export interface V4Turn {
   requestContext: string;
 }
 
-export function buildV4Statement(f: V2StatementFields, x: V3Extraction, t: V4Turn): Buffer {
-  return Buffer.from([
-    ...extractedLines(SIGNING_DOMAIN_V4, f, x),
+function turnLines(domain: string, f: V2StatementFields, x: V3Extraction, t: V4Turn): string[] {
+  return [
+    ...extractedLines(domain, f, x),
     `message-rule=${t.messageRule}`,
     `context-rule=${t.contextRule}`,
     `request-context=${t.requestContext}`,
-  ].map((l) => `${l}\n`).join(''), 'utf8');
+  ];
+}
+
+export function buildV4Statement(f: V2StatementFields, x: V3Extraction, t: V4Turn): Buffer {
+  return Buffer.from(turnLines(SIGNING_DOMAIN_V4, f, x, t).map((l) => `${l}\n`).join(''), 'utf8');
+}
+
+// ---------------------------------------------------------------------------------------------
+// v5 / v6:请求里的字段。v5 = v3 的 13 行(域名换成 v5),v6 = v4 的 16 行(域名换成 v6),再对每条规则接 2 行:
+//   request-field-rule=<规则>\n
+//   request-field-value=<飞地按规则从它发给上游的请求体(v6:这一轮的请求消息)里读到的值>\n
+// 规则是 JSON Pointer;在数组里 "*" 指每个元素,取最后一个能走通的。值的写法(enclave/src/request_fields.rs):
+//   absent / null / true / false / object / array / ambiguous(路径上的成员在同一对象里出现两次)/ unreadable(请求体读不出)
+//   number:<文本> / string:<至多 128 字节的 %x20-7E> / string-sha256:<其余字符串 UTF-8 字节的 SHA-256>
+// 网关改写过请求后,用户手里没有发给上游的那份请求体,所以验证方不重算,只读签名覆盖的值,并按 host + path 核对规则。
+
+export const SIGNING_DOMAIN_V5 = 'tee-exchange-v5';
+export const SIGNING_DOMAIN_V6 = 'tee-exchange-v6';
+
+export interface RequestField {
+  rule: string;
+  value: string;
+}
+
+function requestFieldLines(fields: RequestField[]): string[] {
+  return fields.flatMap((field) => [`request-field-rule=${field.rule}`, `request-field-value=${field.value}`]);
+}
+
+export function buildV5Statement(f: V2StatementFields, x: V3Extraction, requestFields: RequestField[]): Buffer {
+  return Buffer.from(
+    [...extractedLines(SIGNING_DOMAIN_V5, f, x), ...requestFieldLines(requestFields)].map((l) => `${l}\n`).join(''),
+    'utf8',
+  );
+}
+
+export function buildV6Statement(f: V2StatementFields, x: V3Extraction, t: V4Turn, requestFields: RequestField[]): Buffer {
+  return Buffer.from(
+    [...turnLines(SIGNING_DOMAIN_V6, f, x, t), ...requestFieldLines(requestFields)].map((l) => `${l}\n`).join(''),
+    'utf8',
+  );
+}
+
+export const REQUEST_FIELD_MAX_RULES = 16;
+export const REQUEST_FIELD_MAX_RULE_LEN = 256;
+const REQUEST_FIELD_RULE = /^(?:\/(?:[\x21-\x2e\x30-\x7d]|~[01])*)+$/;
+const REQUEST_FIELD_VALUE = /^(?:absent|ambiguous|unreadable|null|true|false|object|array|number:[0-9eE+.-]{1,40}|string:[\x20-\x7e]{0,128}|string-sha256:[0-9a-f]{64})$/;
+
+/**
+ * proof 里的请求字段是不是飞地会签出来的写法:1 到 16 条、规则不重复、规则和值都符合语法。
+ * 两者都不含换行,所以重建声明时各行的边界只有一种读法。
+ */
+export function validRequestFields(fields: unknown): fields is RequestField[] {
+  if (!Array.isArray(fields) || fields.length === 0 || fields.length > REQUEST_FIELD_MAX_RULES) return false;
+  const seen = new Set<string>();
+  for (const field of fields) {
+    if (field === null || typeof field !== 'object') return false;
+    const { rule, value } = field as Record<string, unknown>;
+    if (typeof rule !== 'string' || typeof value !== 'string') return false;
+    if (rule.length > REQUEST_FIELD_MAX_RULE_LEN || !REQUEST_FIELD_RULE.test(rule) || !REQUEST_FIELD_VALUE.test(value)) return false;
+    if (seen.has(rule)) return false;
+    seen.add(rule);
+  }
+  return true;
 }
 
 // 规则语法(每字节 %x21-7E,最长 256 字节):

@@ -380,5 +380,345 @@
         "request_context": ""
       }
     }
+  ],
+  "domain_v5": "tee-exchange-v5",
+  "cases_v5": [
+    {
+      "nonce_b64": "djUtbm9uY2UtMDAwMDAxQQ==",
+      "upstream_host": "api.example.com",
+      "upstream_path": "/v1/messages",
+      "http_method": "POST",
+      "http_status": 200,
+      "resp_content_type": "text/event-stream",
+      "response_body_b64": "ZXZlbnQ6IG1lc3NhZ2Vfc3RhcnQNCmRhdGE6IHsidHlwZSI6Im1lc3NhZ2Vfc3RhcnQiLCJtZXNzYWdlIjp7ImlkIjoibXNnXzAxIiwibW9kZWwiOiJleGFtcGxlLW1vZGVsLTEifX0NCg0KOiBrZWVwYWxpdmUKCmV2ZW50OiBjb250ZW50X2Jsb2NrX2RlbHRhCmRhdGE6IHsidHlwZSI6ImNvbnRlbnRfYmxvY2tfZGVsdGEiLCJpbmRleCI6MCwiZGVsdGEiOnsidHlwZSI6InRleHRfZGVsdGEiLCJ0ZXh0IjoiSGVsIn19CgpldmVudDogY29udGVudF9ibG9ja19kZWx0YQpkYXRhOiB7InR5cGUiOiJjb250ZW50X2Jsb2NrX2RlbHRhIiwiaW5kZXgiOjEsImRlbHRhIjp7InR5cGUiOiJpbnB1dF9qc29uX2RlbHRhIiwicGFydGlhbF9qc29uIjoie30ifX0KCmV2ZW50OiBjb250ZW50X2Jsb2NrX2RlbHRhCmRhdGE6IHsidHlwZSI6ImNvbnRlbnRfYmxvY2tfZGVsdGEiLCJpbmRleCI6MCwiZGVsdGEiOnsidHlwZSI6InRleHRfZGVsdGEiLCJ0ZXh0IjoibG8gXHU0ZjYwXHU1OTdkIn19CgpkYXRhOiBbRE9ORV0KCg==",
+      "model_rule": "[/type=message_start]/message/model",
+      "text_rule": "[/type=content_block_delta][/delta/type=text_delta]/delta/text",
+      "request_rules": [
+        "/output_config/effort",
+        "/messages/*/output_config/effort",
+        "/thinking/type",
+        "/thinking/budget_tokens",
+        "/max_tokens"
+      ],
+      "request_content_encoding": null,
+      "name": "v5-effort-thinking-max-tokens",
+      "note": "档位在顶层和对话里各写一次(对话里取最后一条);没带的字段是 absent;数字原样",
+      "request_body_b64": "eyJtb2RlbCI6ImV4YW1wbGUtbW9kZWwtMSIsIm1lc3NhZ2VzIjpbeyJyb2xlIjoidXNlciIsImNvbnRlbnQiOlt7InR5cGUiOiJ0ZXh0IiwidGV4dCI6IuS9oOWlvSJ9XX0seyJyb2xlIjoic3lzdGVtIiwiY29udGVudCI6W10sIm91dHB1dF9jb25maWciOnsiZWZmb3J0IjoibG93In19LHsicm9sZSI6ImFzc2lzdGFudCIsImNvbnRlbnQiOlt7InR5cGUiOiJ0ZXh0IiwidGV4dCI6IkhpIn1dfSx7InJvbGUiOiJ1c2VyIiwiY29udGVudCI6IuWGjeaDs+aDsyJ9LHsicm9sZSI6InN5c3RlbSIsImNvbnRlbnQiOltdLCJvdXRwdXRfY29uZmlnIjp7ImVmZm9ydCI6Im1heCJ9fV0sIm1heF90b2tlbnMiOjEyODAwMCwidGhpbmtpbmciOnsidHlwZSI6ImFkYXB0aXZlIiwiZGlzcGxheSI6Im9taXR0ZWQifSwib3V0cHV0X2NvbmZpZyI6eyJlZmZvcnQiOiJtYXgifSwic3RyZWFtIjp0cnVlfQ==",
+      "expected": {
+        "statement": "tee-exchange-v5\nnonce=djUtbm9uY2UtMDAwMDAxQQ==\nupstream-host=api.example.com\nupstream-path=/v1/messages\nhttp-method=POST\nhttp-status=200\nresp-content-type=text/event-stream\nrequest-body-sha256=331d2883d16dc0872f03c407a62de5f3bd6552f14ea3154f7309c87e98a75192\nresponse-body-sha256=90b7c369fea160dffbed5060d0acfdf5fcbdeedba1483dcb30544b73f1b34091\nmodel-rule=[/type=message_start]/message/model\nresponse-model=example-model-1\ntext-rule=[/type=content_block_delta][/delta/type=text_delta]/delta/text\nresponse-text-sha256=02e9ff0489c61a0d3674d5114a0844fcb48a4d41fe94161226e00afd93224292\nrequest-field-rule=/output_config/effort\nrequest-field-value=string:max\nrequest-field-rule=/messages/*/output_config/effort\nrequest-field-value=string:max\nrequest-field-rule=/thinking/type\nrequest-field-value=string:adaptive\nrequest-field-rule=/thinking/budget_tokens\nrequest-field-value=absent\nrequest-field-rule=/max_tokens\nrequest-field-value=number:128000\n",
+        "statement_hex": "7465652d65786368616e67652d76350a6e6f6e63653d646a5574626d3975593255744d4441774d44417851513d3d0a757073747265616d2d686f73743d6170692e6578616d706c652e636f6d0a757073747265616d2d706174683d2f76312f6d657373616765730a687474702d6d6574686f643d504f53540a687474702d7374617475733d3230300a726573702d636f6e74656e742d747970653d746578742f6576656e742d73747265616d0a726571756573742d626f64792d7368613235363d333331643238383364313664633038373266303363343037613632646535663362643635353266313465613331353466373330396338376539386137353139320a726573706f6e73652d626f64792d7368613235363d393062376333363966656131363064666662656435303630643061636664663566636264656564626131343833646362333035343462373366316233343039310a6d6f64656c2d72756c653d5b2f747970653d6d6573736167655f73746172745d2f6d6573736167652f6d6f64656c0a726573706f6e73652d6d6f64656c3d6578616d706c652d6d6f64656c2d310a746578742d72756c653d5b2f747970653d636f6e74656e745f626c6f636b5f64656c74615d5b2f64656c74612f747970653d746578745f64656c74615d2f64656c74612f746578740a726573706f6e73652d746578742d7368613235363d303265396666303438396336316130643336373464353131346130383434666362343861346434316665393431363132323665303061666439333232343239320a726571756573742d6669656c642d72756c653d2f6f75747075745f636f6e6669672f6566666f72740a726571756573742d6669656c642d76616c75653d737472696e673a6d61780a726571756573742d6669656c642d72756c653d2f6d657373616765732f2a2f6f75747075745f636f6e6669672f6566666f72740a726571756573742d6669656c642d76616c75653d737472696e673a6d61780a726571756573742d6669656c642d72756c653d2f7468696e6b696e672f747970650a726571756573742d6669656c642d76616c75653d737472696e673a61646170746976650a726571756573742d6669656c642d72756c653d2f7468696e6b696e672f6275646765745f746f6b656e730a726571756573742d6669656c642d76616c75653d616273656e740a726571756573742d6669656c642d72756c653d2f6d61785f746f6b656e730a726571756573742d6669656c642d76616c75653d6e756d6265723a3132383030300a",
+        "request_body_sha256": "331d2883d16dc0872f03c407a62de5f3bd6552f14ea3154f7309c87e98a75192",
+        "response_body_sha256": "90b7c369fea160dffbed5060d0acfdf5fcbdeedba1483dcb30544b73f1b34091",
+        "model_rule": "[/type=message_start]/message/model",
+        "response_model": "example-model-1",
+        "text_rule": "[/type=content_block_delta][/delta/type=text_delta]/delta/text",
+        "response_text_sha256": "02e9ff0489c61a0d3674d5114a0844fcb48a4d41fe94161226e00afd93224292",
+        "request_fields": [
+          {
+            "rule": "/output_config/effort",
+            "value": "string:max"
+          },
+          {
+            "rule": "/messages/*/output_config/effort",
+            "value": "string:max"
+          },
+          {
+            "rule": "/thinking/type",
+            "value": "string:adaptive"
+          },
+          {
+            "rule": "/thinking/budget_tokens",
+            "value": "absent"
+          },
+          {
+            "rule": "/max_tokens",
+            "value": "number:128000"
+          }
+        ]
+      }
+    },
+    {
+      "nonce_b64": "djUtbm9uY2UtMDAwMDAxQQ==",
+      "upstream_host": "api.example.com",
+      "upstream_path": "/v1/messages",
+      "http_method": "POST",
+      "http_status": 200,
+      "resp_content_type": "text/event-stream",
+      "response_body_b64": "ZXZlbnQ6IG1lc3NhZ2Vfc3RhcnQNCmRhdGE6IHsidHlwZSI6Im1lc3NhZ2Vfc3RhcnQiLCJtZXNzYWdlIjp7ImlkIjoibXNnXzAxIiwibW9kZWwiOiJleGFtcGxlLW1vZGVsLTEifX0NCg0KOiBrZWVwYWxpdmUKCmV2ZW50OiBjb250ZW50X2Jsb2NrX2RlbHRhCmRhdGE6IHsidHlwZSI6ImNvbnRlbnRfYmxvY2tfZGVsdGEiLCJpbmRleCI6MCwiZGVsdGEiOnsidHlwZSI6InRleHRfZGVsdGEiLCJ0ZXh0IjoiSGVsIn19CgpldmVudDogY29udGVudF9ibG9ja19kZWx0YQpkYXRhOiB7InR5cGUiOiJjb250ZW50X2Jsb2NrX2RlbHRhIiwiaW5kZXgiOjEsImRlbHRhIjp7InR5cGUiOiJpbnB1dF9qc29uX2RlbHRhIiwicGFydGlhbF9qc29uIjoie30ifX0KCmV2ZW50OiBjb250ZW50X2Jsb2NrX2RlbHRhCmRhdGE6IHsidHlwZSI6ImNvbnRlbnRfYmxvY2tfZGVsdGEiLCJpbmRleCI6MCwiZGVsdGEiOnsidHlwZSI6InRleHRfZGVsdGEiLCJ0ZXh0IjoibG8gXHU0ZjYwXHU1OTdkIn19CgpkYXRhOiBbRE9ORV0KCg==",
+      "model_rule": "[/type=message_start]/message/model",
+      "text_rule": "[/type=content_block_delta][/delta/type=text_delta]/delta/text",
+      "request_rules": [
+        "/output_config/effort",
+        "/messages/*/output_config/effort",
+        "/thinking/type",
+        "/thinking/budget_tokens",
+        "/max_tokens"
+      ],
+      "request_content_encoding": "gzip",
+      "name": "v5-gzip-request-body",
+      "note": "请求体带 Content-Encoding: gzip:哈希仍是线上字节的,字段从解开后的内容里读",
+      "request_body_b64": "H4sIAAAAAAAA/6WQTWoCQRCF71LrEUZXoU+QO4hI4dSYxv6jqybOMMxKyC53yCYncO1tYs5hOYiomwSEhuquV6/fR/XgY0UODFCLPjmajO/JFArwxIxrYjDzHnJ0pFMNU1ZpFYNQkFGRLp0VoVZUGYuBn8PX8fsAw2Iorl7uWMjfuRcFxEZSI0vt1XYNpgeq65jPf7i4heHGj8yWBYP8B+DV3oc/gsPx4/N3t9cDTyB6bBVRR/SylLihoNuazl7KslSSNxs2NoyOCyNWmMS+kyZUlpPDTpvRWxGqlOOvpAJYMqEHI7mh4QS+uTVUvQEAAA==",
+      "expected": {
+        "statement": "tee-exchange-v5\nnonce=djUtbm9uY2UtMDAwMDAxQQ==\nupstream-host=api.example.com\nupstream-path=/v1/messages\nhttp-method=POST\nhttp-status=200\nresp-content-type=text/event-stream\nrequest-body-sha256=47401750dd40ddae61ec9703b2f808ae75343861f643fd72d73b6abb34c095e7\nresponse-body-sha256=90b7c369fea160dffbed5060d0acfdf5fcbdeedba1483dcb30544b73f1b34091\nmodel-rule=[/type=message_start]/message/model\nresponse-model=example-model-1\ntext-rule=[/type=content_block_delta][/delta/type=text_delta]/delta/text\nresponse-text-sha256=02e9ff0489c61a0d3674d5114a0844fcb48a4d41fe94161226e00afd93224292\nrequest-field-rule=/output_config/effort\nrequest-field-value=string:max\nrequest-field-rule=/messages/*/output_config/effort\nrequest-field-value=string:max\nrequest-field-rule=/thinking/type\nrequest-field-value=string:adaptive\nrequest-field-rule=/thinking/budget_tokens\nrequest-field-value=absent\nrequest-field-rule=/max_tokens\nrequest-field-value=number:128000\n",
+        "statement_hex": "7465652d65786368616e67652d76350a6e6f6e63653d646a5574626d3975593255744d4441774d44417851513d3d0a757073747265616d2d686f73743d6170692e6578616d706c652e636f6d0a757073747265616d2d706174683d2f76312f6d657373616765730a687474702d6d6574686f643d504f53540a687474702d7374617475733d3230300a726573702d636f6e74656e742d747970653d746578742f6576656e742d73747265616d0a726571756573742d626f64792d7368613235363d343734303137353064643430646461653631656339373033623266383038616537353334333836316636343366643732643733623661626233346330393565370a726573706f6e73652d626f64792d7368613235363d393062376333363966656131363064666662656435303630643061636664663566636264656564626131343833646362333035343462373366316233343039310a6d6f64656c2d72756c653d5b2f747970653d6d6573736167655f73746172745d2f6d6573736167652f6d6f64656c0a726573706f6e73652d6d6f64656c3d6578616d706c652d6d6f64656c2d310a746578742d72756c653d5b2f747970653d636f6e74656e745f626c6f636b5f64656c74615d5b2f64656c74612f747970653d746578745f64656c74615d2f64656c74612f746578740a726573706f6e73652d746578742d7368613235363d303265396666303438396336316130643336373464353131346130383434666362343861346434316665393431363132323665303061666439333232343239320a726571756573742d6669656c642d72756c653d2f6f75747075745f636f6e6669672f6566666f72740a726571756573742d6669656c642d76616c75653d737472696e673a6d61780a726571756573742d6669656c642d72756c653d2f6d657373616765732f2a2f6f75747075745f636f6e6669672f6566666f72740a726571756573742d6669656c642d76616c75653d737472696e673a6d61780a726571756573742d6669656c642d72756c653d2f7468696e6b696e672f747970650a726571756573742d6669656c642d76616c75653d737472696e673a61646170746976650a726571756573742d6669656c642d72756c653d2f7468696e6b696e672f6275646765745f746f6b656e730a726571756573742d6669656c642d76616c75653d616273656e740a726571756573742d6669656c642d72756c653d2f6d61785f746f6b656e730a726571756573742d6669656c642d76616c75653d6e756d6265723a3132383030300a",
+        "request_body_sha256": "47401750dd40ddae61ec9703b2f808ae75343861f643fd72d73b6abb34c095e7",
+        "response_body_sha256": "90b7c369fea160dffbed5060d0acfdf5fcbdeedba1483dcb30544b73f1b34091",
+        "model_rule": "[/type=message_start]/message/model",
+        "response_model": "example-model-1",
+        "text_rule": "[/type=content_block_delta][/delta/type=text_delta]/delta/text",
+        "response_text_sha256": "02e9ff0489c61a0d3674d5114a0844fcb48a4d41fe94161226e00afd93224292",
+        "request_fields": [
+          {
+            "rule": "/output_config/effort",
+            "value": "string:max"
+          },
+          {
+            "rule": "/messages/*/output_config/effort",
+            "value": "string:max"
+          },
+          {
+            "rule": "/thinking/type",
+            "value": "string:adaptive"
+          },
+          {
+            "rule": "/thinking/budget_tokens",
+            "value": "absent"
+          },
+          {
+            "rule": "/max_tokens",
+            "value": "number:128000"
+          }
+        ]
+      }
+    },
+    {
+      "nonce_b64": "djUtbm9uY2UtMDAwMDAxQQ==",
+      "upstream_host": "api.example.com",
+      "upstream_path": "/v1/messages",
+      "http_method": "POST",
+      "http_status": 200,
+      "resp_content_type": "text/event-stream",
+      "response_body_b64": "ZXZlbnQ6IG1lc3NhZ2Vfc3RhcnQNCmRhdGE6IHsidHlwZSI6Im1lc3NhZ2Vfc3RhcnQiLCJtZXNzYWdlIjp7ImlkIjoibXNnXzAxIiwibW9kZWwiOiJleGFtcGxlLW1vZGVsLTEifX0NCg0KOiBrZWVwYWxpdmUKCmV2ZW50OiBjb250ZW50X2Jsb2NrX2RlbHRhCmRhdGE6IHsidHlwZSI6ImNvbnRlbnRfYmxvY2tfZGVsdGEiLCJpbmRleCI6MCwiZGVsdGEiOnsidHlwZSI6InRleHRfZGVsdGEiLCJ0ZXh0IjoiSGVsIn19CgpldmVudDogY29udGVudF9ibG9ja19kZWx0YQpkYXRhOiB7InR5cGUiOiJjb250ZW50X2Jsb2NrX2RlbHRhIiwiaW5kZXgiOjEsImRlbHRhIjp7InR5cGUiOiJpbnB1dF9qc29uX2RlbHRhIiwicGFydGlhbF9qc29uIjoie30ifX0KCmV2ZW50OiBjb250ZW50X2Jsb2NrX2RlbHRhCmRhdGE6IHsidHlwZSI6ImNvbnRlbnRfYmxvY2tfZGVsdGEiLCJpbmRleCI6MCwiZGVsdGEiOnsidHlwZSI6InRleHRfZGVsdGEiLCJ0ZXh0IjoibG8gXHU0ZjYwXHU1OTdkIn19CgpkYXRhOiBbRE9ORV0KCg==",
+      "model_rule": "[/type=message_start]/message/model",
+      "text_rule": "[/type=content_block_delta][/delta/type=text_delta]/delta/text",
+      "request_rules": [
+        "/output_config/effort",
+        "/messages/*/output_config/effort",
+        "/thinking/type",
+        "/thinking/budget_tokens",
+        "/max_tokens"
+      ],
+      "request_content_encoding": null,
+      "name": "v5-member-given-twice",
+      "note": "规则路径上的成员在同一对象里出现两次:ambiguous(不同的解析器取的不一样);其余规则照常",
+      "request_body_b64": "eyJvdXRwdXRfY29uZmlnIjp7ImVmZm9ydCI6Im1heCJ9LCJ0aGlua2luZyI6eyJ0eXBlIjoiZW5hYmxlZCIsImJ1ZGdldF90b2tlbnMiOjIwNDh9LCJvdXRwdXRfY29uZmlnIjp7ImVmZm9ydCI6ImxvdyJ9LCJtYXhfdG9rZW5zIjoxLjV9",
+      "expected": {
+        "statement": "tee-exchange-v5\nnonce=djUtbm9uY2UtMDAwMDAxQQ==\nupstream-host=api.example.com\nupstream-path=/v1/messages\nhttp-method=POST\nhttp-status=200\nresp-content-type=text/event-stream\nrequest-body-sha256=d873e9a3df7c033a39bdef0c2413990c1f460c66b0a6e160b18e4c05eaa1a684\nresponse-body-sha256=90b7c369fea160dffbed5060d0acfdf5fcbdeedba1483dcb30544b73f1b34091\nmodel-rule=[/type=message_start]/message/model\nresponse-model=example-model-1\ntext-rule=[/type=content_block_delta][/delta/type=text_delta]/delta/text\nresponse-text-sha256=02e9ff0489c61a0d3674d5114a0844fcb48a4d41fe94161226e00afd93224292\nrequest-field-rule=/output_config/effort\nrequest-field-value=ambiguous\nrequest-field-rule=/messages/*/output_config/effort\nrequest-field-value=absent\nrequest-field-rule=/thinking/type\nrequest-field-value=string:enabled\nrequest-field-rule=/thinking/budget_tokens\nrequest-field-value=number:2048\nrequest-field-rule=/max_tokens\nrequest-field-value=number:1.5\n",
+        "statement_hex": "7465652d65786368616e67652d76350a6e6f6e63653d646a5574626d3975593255744d4441774d44417851513d3d0a757073747265616d2d686f73743d6170692e6578616d706c652e636f6d0a757073747265616d2d706174683d2f76312f6d657373616765730a687474702d6d6574686f643d504f53540a687474702d7374617475733d3230300a726573702d636f6e74656e742d747970653d746578742f6576656e742d73747265616d0a726571756573742d626f64792d7368613235363d643837336539613364663763303333613339626465663063323431333939306331663436306336366230613665313630623138653463303565616131613638340a726573706f6e73652d626f64792d7368613235363d393062376333363966656131363064666662656435303630643061636664663566636264656564626131343833646362333035343462373366316233343039310a6d6f64656c2d72756c653d5b2f747970653d6d6573736167655f73746172745d2f6d6573736167652f6d6f64656c0a726573706f6e73652d6d6f64656c3d6578616d706c652d6d6f64656c2d310a746578742d72756c653d5b2f747970653d636f6e74656e745f626c6f636b5f64656c74615d5b2f64656c74612f747970653d746578745f64656c74615d2f64656c74612f746578740a726573706f6e73652d746578742d7368613235363d303265396666303438396336316130643336373464353131346130383434666362343861346434316665393431363132323665303061666439333232343239320a726571756573742d6669656c642d72756c653d2f6f75747075745f636f6e6669672f6566666f72740a726571756573742d6669656c642d76616c75653d616d626967756f75730a726571756573742d6669656c642d72756c653d2f6d657373616765732f2a2f6f75747075745f636f6e6669672f6566666f72740a726571756573742d6669656c642d76616c75653d616273656e740a726571756573742d6669656c642d72756c653d2f7468696e6b696e672f747970650a726571756573742d6669656c642d76616c75653d737472696e673a656e61626c65640a726571756573742d6669656c642d72756c653d2f7468696e6b696e672f6275646765745f746f6b656e730a726571756573742d6669656c642d76616c75653d6e756d6265723a323034380a726571756573742d6669656c642d72756c653d2f6d61785f746f6b656e730a726571756573742d6669656c642d76616c75653d6e756d6265723a312e350a",
+        "request_body_sha256": "d873e9a3df7c033a39bdef0c2413990c1f460c66b0a6e160b18e4c05eaa1a684",
+        "response_body_sha256": "90b7c369fea160dffbed5060d0acfdf5fcbdeedba1483dcb30544b73f1b34091",
+        "model_rule": "[/type=message_start]/message/model",
+        "response_model": "example-model-1",
+        "text_rule": "[/type=content_block_delta][/delta/type=text_delta]/delta/text",
+        "response_text_sha256": "02e9ff0489c61a0d3674d5114a0844fcb48a4d41fe94161226e00afd93224292",
+        "request_fields": [
+          {
+            "rule": "/output_config/effort",
+            "value": "ambiguous"
+          },
+          {
+            "rule": "/messages/*/output_config/effort",
+            "value": "absent"
+          },
+          {
+            "rule": "/thinking/type",
+            "value": "string:enabled"
+          },
+          {
+            "rule": "/thinking/budget_tokens",
+            "value": "number:2048"
+          },
+          {
+            "rule": "/max_tokens",
+            "value": "number:1.5"
+          }
+        ]
+      }
+    },
+    {
+      "nonce_b64": "djUtbm9uY2UtMDAwMDAxQQ==",
+      "upstream_host": "api.example.com",
+      "upstream_path": "/v1/messages",
+      "http_method": "POST",
+      "http_status": 200,
+      "resp_content_type": "text/event-stream",
+      "response_body_b64": "ZXZlbnQ6IG1lc3NhZ2Vfc3RhcnQNCmRhdGE6IHsidHlwZSI6Im1lc3NhZ2Vfc3RhcnQiLCJtZXNzYWdlIjp7ImlkIjoibXNnXzAxIiwibW9kZWwiOiJleGFtcGxlLW1vZGVsLTEifX0NCg0KOiBrZWVwYWxpdmUKCmV2ZW50OiBjb250ZW50X2Jsb2NrX2RlbHRhCmRhdGE6IHsidHlwZSI6ImNvbnRlbnRfYmxvY2tfZGVsdGEiLCJpbmRleCI6MCwiZGVsdGEiOnsidHlwZSI6InRleHRfZGVsdGEiLCJ0ZXh0IjoiSGVsIn19CgpldmVudDogY29udGVudF9ibG9ja19kZWx0YQpkYXRhOiB7InR5cGUiOiJjb250ZW50X2Jsb2NrX2RlbHRhIiwiaW5kZXgiOjEsImRlbHRhIjp7InR5cGUiOiJpbnB1dF9qc29uX2RlbHRhIiwicGFydGlhbF9qc29uIjoie30ifX0KCmV2ZW50OiBjb250ZW50X2Jsb2NrX2RlbHRhCmRhdGE6IHsidHlwZSI6ImNvbnRlbnRfYmxvY2tfZGVsdGEiLCJpbmRleCI6MCwiZGVsdGEiOnsidHlwZSI6InRleHRfZGVsdGEiLCJ0ZXh0IjoibG8gXHU0ZjYwXHU1OTdkIn19CgpkYXRhOiBbRE9ORV0KCg==",
+      "model_rule": "[/type=message_start]/message/model",
+      "text_rule": "[/type=content_block_delta][/delta/type=text_delta]/delta/text",
+      "request_rules": [
+        "/output_config/effort",
+        "/messages/*/output_config/effort",
+        "/thinking/type",
+        "/thinking/budget_tokens",
+        "/max_tokens"
+      ],
+      "request_content_encoding": null,
+      "name": "v5-unreadable-request-body",
+      "note": "请求体不是 JSON:每条规则都是 unreadable",
+      "request_body_b64": "bW9kZWw9ZXhhbXBsZS1tb2RlbC0xJmVmZm9ydD1tYXg=",
+      "expected": {
+        "statement": "tee-exchange-v5\nnonce=djUtbm9uY2UtMDAwMDAxQQ==\nupstream-host=api.example.com\nupstream-path=/v1/messages\nhttp-method=POST\nhttp-status=200\nresp-content-type=text/event-stream\nrequest-body-sha256=9a1c06ee2f0650d4ed5ba6ee92e4bf875a6ea69832a7bae0e6f063297e4468cb\nresponse-body-sha256=90b7c369fea160dffbed5060d0acfdf5fcbdeedba1483dcb30544b73f1b34091\nmodel-rule=[/type=message_start]/message/model\nresponse-model=example-model-1\ntext-rule=[/type=content_block_delta][/delta/type=text_delta]/delta/text\nresponse-text-sha256=02e9ff0489c61a0d3674d5114a0844fcb48a4d41fe94161226e00afd93224292\nrequest-field-rule=/output_config/effort\nrequest-field-value=unreadable\nrequest-field-rule=/messages/*/output_config/effort\nrequest-field-value=unreadable\nrequest-field-rule=/thinking/type\nrequest-field-value=unreadable\nrequest-field-rule=/thinking/budget_tokens\nrequest-field-value=unreadable\nrequest-field-rule=/max_tokens\nrequest-field-value=unreadable\n",
+        "statement_hex": "7465652d65786368616e67652d76350a6e6f6e63653d646a5574626d3975593255744d4441774d44417851513d3d0a757073747265616d2d686f73743d6170692e6578616d706c652e636f6d0a757073747265616d2d706174683d2f76312f6d657373616765730a687474702d6d6574686f643d504f53540a687474702d7374617475733d3230300a726573702d636f6e74656e742d747970653d746578742f6576656e742d73747265616d0a726571756573742d626f64792d7368613235363d396131633036656532663036353064346564356261366565393265346266383735613665613639383332613762616530653666303633323937653434363863620a726573706f6e73652d626f64792d7368613235363d393062376333363966656131363064666662656435303630643061636664663566636264656564626131343833646362333035343462373366316233343039310a6d6f64656c2d72756c653d5b2f747970653d6d6573736167655f73746172745d2f6d6573736167652f6d6f64656c0a726573706f6e73652d6d6f64656c3d6578616d706c652d6d6f64656c2d310a746578742d72756c653d5b2f747970653d636f6e74656e745f626c6f636b5f64656c74615d5b2f64656c74612f747970653d746578745f64656c74615d2f64656c74612f746578740a726573706f6e73652d746578742d7368613235363d303265396666303438396336316130643336373464353131346130383434666362343861346434316665393431363132323665303061666439333232343239320a726571756573742d6669656c642d72756c653d2f6f75747075745f636f6e6669672f6566666f72740a726571756573742d6669656c642d76616c75653d756e7265616461626c650a726571756573742d6669656c642d72756c653d2f6d657373616765732f2a2f6f75747075745f636f6e6669672f6566666f72740a726571756573742d6669656c642d76616c75653d756e7265616461626c650a726571756573742d6669656c642d72756c653d2f7468696e6b696e672f747970650a726571756573742d6669656c642d76616c75653d756e7265616461626c650a726571756573742d6669656c642d72756c653d2f7468696e6b696e672f6275646765745f746f6b656e730a726571756573742d6669656c642d76616c75653d756e7265616461626c650a726571756573742d6669656c642d72756c653d2f6d61785f746f6b656e730a726571756573742d6669656c642d76616c75653d756e7265616461626c650a",
+        "request_body_sha256": "9a1c06ee2f0650d4ed5ba6ee92e4bf875a6ea69832a7bae0e6f063297e4468cb",
+        "response_body_sha256": "90b7c369fea160dffbed5060d0acfdf5fcbdeedba1483dcb30544b73f1b34091",
+        "model_rule": "[/type=message_start]/message/model",
+        "response_model": "example-model-1",
+        "text_rule": "[/type=content_block_delta][/delta/type=text_delta]/delta/text",
+        "response_text_sha256": "02e9ff0489c61a0d3674d5114a0844fcb48a4d41fe94161226e00afd93224292",
+        "request_fields": [
+          {
+            "rule": "/output_config/effort",
+            "value": "unreadable"
+          },
+          {
+            "rule": "/messages/*/output_config/effort",
+            "value": "unreadable"
+          },
+          {
+            "rule": "/thinking/type",
+            "value": "unreadable"
+          },
+          {
+            "rule": "/thinking/budget_tokens",
+            "value": "unreadable"
+          },
+          {
+            "rule": "/max_tokens",
+            "value": "unreadable"
+          }
+        ]
+      }
+    },
+    {
+      "nonce_b64": "djUtbm9uY2UtMDAwMDAxQQ==",
+      "upstream_host": "api.example.com",
+      "upstream_path": "/v1/messages",
+      "http_method": "POST",
+      "http_status": 200,
+      "resp_content_type": "text/event-stream",
+      "response_body_b64": "ZXZlbnQ6IG1lc3NhZ2Vfc3RhcnQNCmRhdGE6IHsidHlwZSI6Im1lc3NhZ2Vfc3RhcnQiLCJtZXNzYWdlIjp7ImlkIjoibXNnXzAxIiwibW9kZWwiOiJleGFtcGxlLW1vZGVsLTEifX0NCg0KOiBrZWVwYWxpdmUKCmV2ZW50OiBjb250ZW50X2Jsb2NrX2RlbHRhCmRhdGE6IHsidHlwZSI6ImNvbnRlbnRfYmxvY2tfZGVsdGEiLCJpbmRleCI6MCwiZGVsdGEiOnsidHlwZSI6InRleHRfZGVsdGEiLCJ0ZXh0IjoiSGVsIn19CgpldmVudDogY29udGVudF9ibG9ja19kZWx0YQpkYXRhOiB7InR5cGUiOiJjb250ZW50X2Jsb2NrX2RlbHRhIiwiaW5kZXgiOjEsImRlbHRhIjp7InR5cGUiOiJpbnB1dF9qc29uX2RlbHRhIiwicGFydGlhbF9qc29uIjoie30ifX0KCmV2ZW50OiBjb250ZW50X2Jsb2NrX2RlbHRhCmRhdGE6IHsidHlwZSI6ImNvbnRlbnRfYmxvY2tfZGVsdGEiLCJpbmRleCI6MCwiZGVsdGEiOnsidHlwZSI6InRleHRfZGVsdGEiLCJ0ZXh0IjoibG8gXHU0ZjYwXHU1OTdkIn19CgpkYXRhOiBbRE9ORV0KCg==",
+      "model_rule": "[/type=message_start]/message/model",
+      "text_rule": "[/type=content_block_delta][/delta/type=text_delta]/delta/text",
+      "request_rules": [
+        "/a",
+        "/b",
+        "/c",
+        "/d",
+        "/e",
+        "/f",
+        "/g",
+        "/h/0",
+        "/h/*"
+      ],
+      "request_content_encoding": null,
+      "name": "v5-values-of-every-kind",
+      "note": "容器只写种类;超过 128 字节或含 %x20-7E 以外字符的字符串写成 SHA-256;null / 布尔 / 负数",
+      "request_body_b64": "eyJhIjp7IngiOjF9LCJiIjpbXSwiYyI6IumrmCIsImQiOiJ4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHgiLCJlIjpudWxsLCJmIjpmYWxzZSwiZyI6LTcsImgiOlsiZmlyc3QiLHsiayI6MX0sImEgYiJdfQ==",
+      "expected": {
+        "statement": "tee-exchange-v5\nnonce=djUtbm9uY2UtMDAwMDAxQQ==\nupstream-host=api.example.com\nupstream-path=/v1/messages\nhttp-method=POST\nhttp-status=200\nresp-content-type=text/event-stream\nrequest-body-sha256=873c5b35a5d3c8a5f8347f56d70b1f2e7d20f3045e8f2c60912580a38844ea7e\nresponse-body-sha256=90b7c369fea160dffbed5060d0acfdf5fcbdeedba1483dcb30544b73f1b34091\nmodel-rule=[/type=message_start]/message/model\nresponse-model=example-model-1\ntext-rule=[/type=content_block_delta][/delta/type=text_delta]/delta/text\nresponse-text-sha256=02e9ff0489c61a0d3674d5114a0844fcb48a4d41fe94161226e00afd93224292\nrequest-field-rule=/a\nrequest-field-value=object\nrequest-field-rule=/b\nrequest-field-value=array\nrequest-field-rule=/c\nrequest-field-value=string-sha256:b1c27820fec23edbd70cecde2f968ad3f392c5be332a7606c7ea8d9fa75c846f\nrequest-field-rule=/d\nrequest-field-value=string-sha256:0ec9eb33e74510bcdd1f2ea55206e82f21649c5c2becbf2b433eb475b34c01bd\nrequest-field-rule=/e\nrequest-field-value=null\nrequest-field-rule=/f\nrequest-field-value=false\nrequest-field-rule=/g\nrequest-field-value=number:-7\nrequest-field-rule=/h/0\nrequest-field-value=string:first\nrequest-field-rule=/h/*\nrequest-field-value=string:a b\n",
+        "statement_hex": "7465652d65786368616e67652d76350a6e6f6e63653d646a5574626d3975593255744d4441774d44417851513d3d0a757073747265616d2d686f73743d6170692e6578616d706c652e636f6d0a757073747265616d2d706174683d2f76312f6d657373616765730a687474702d6d6574686f643d504f53540a687474702d7374617475733d3230300a726573702d636f6e74656e742d747970653d746578742f6576656e742d73747265616d0a726571756573742d626f64792d7368613235363d383733633562333561356433633861356638333437663536643730623166326537643230663330343565386632633630393132353830613338383434656137650a726573706f6e73652d626f64792d7368613235363d393062376333363966656131363064666662656435303630643061636664663566636264656564626131343833646362333035343462373366316233343039310a6d6f64656c2d72756c653d5b2f747970653d6d6573736167655f73746172745d2f6d6573736167652f6d6f64656c0a726573706f6e73652d6d6f64656c3d6578616d706c652d6d6f64656c2d310a746578742d72756c653d5b2f747970653d636f6e74656e745f626c6f636b5f64656c74615d5b2f64656c74612f747970653d746578745f64656c74615d2f64656c74612f746578740a726573706f6e73652d746578742d7368613235363d303265396666303438396336316130643336373464353131346130383434666362343861346434316665393431363132323665303061666439333232343239320a726571756573742d6669656c642d72756c653d2f610a726571756573742d6669656c642d76616c75653d6f626a6563740a726571756573742d6669656c642d72756c653d2f620a726571756573742d6669656c642d76616c75653d61727261790a726571756573742d6669656c642d72756c653d2f630a726571756573742d6669656c642d76616c75653d737472696e672d7368613235363a623163323738323066656332336564626437306365636465326639363861643366333932633562653333326137363036633765613864396661373563383436660a726571756573742d6669656c642d72756c653d2f640a726571756573742d6669656c642d76616c75653d737472696e672d7368613235363a306563396562333365373435313062636464316632656135353230366538326632313634396335633262656362663262343333656234373562333463303162640a726571756573742d6669656c642d72756c653d2f650a726571756573742d6669656c642d76616c75653d6e756c6c0a726571756573742d6669656c642d72756c653d2f660a726571756573742d6669656c642d76616c75653d66616c73650a726571756573742d6669656c642d72756c653d2f670a726571756573742d6669656c642d76616c75653d6e756d6265723a2d370a726571756573742d6669656c642d72756c653d2f682f300a726571756573742d6669656c642d76616c75653d737472696e673a66697273740a726571756573742d6669656c642d72756c653d2f682f2a0a726571756573742d6669656c642d76616c75653d737472696e673a6120620a",
+        "request_body_sha256": "873c5b35a5d3c8a5f8347f56d70b1f2e7d20f3045e8f2c60912580a38844ea7e",
+        "response_body_sha256": "90b7c369fea160dffbed5060d0acfdf5fcbdeedba1483dcb30544b73f1b34091",
+        "model_rule": "[/type=message_start]/message/model",
+        "response_model": "example-model-1",
+        "text_rule": "[/type=content_block_delta][/delta/type=text_delta]/delta/text",
+        "response_text_sha256": "02e9ff0489c61a0d3674d5114a0844fcb48a4d41fe94161226e00afd93224292",
+        "request_fields": [
+          {
+            "rule": "/a",
+            "value": "object"
+          },
+          {
+            "rule": "/b",
+            "value": "array"
+          },
+          {
+            "rule": "/c",
+            "value": "string-sha256:b1c27820fec23edbd70cecde2f968ad3f392c5be332a7606c7ea8d9fa75c846f"
+          },
+          {
+            "rule": "/d",
+            "value": "string-sha256:0ec9eb33e74510bcdd1f2ea55206e82f21649c5c2becbf2b433eb475b34c01bd"
+          },
+          {
+            "rule": "/e",
+            "value": "null"
+          },
+          {
+            "rule": "/f",
+            "value": "false"
+          },
+          {
+            "rule": "/g",
+            "value": "number:-7"
+          },
+          {
+            "rule": "/h/0",
+            "value": "string:first"
+          },
+          {
+            "rule": "/h/*",
+            "value": "string:a b"
+          }
+        ]
+      }
+    }
+  ],
+  "domain_v6": "tee-exchange-v6",
+  "cases_v6": [
+    {
+      "nonce_b64": "djYtbm9uY2UtMDAwMDAxQQ==",
+      "upstream_host": "api.example.com",
+      "upstream_path": "/v1/responses",
+      "http_method": "GET",
+      "http_status": 101,
+      "resp_content_type": "",
+      "message_rule": "event=/type;send=response.*,error;skip=response.metadata;end=response.completed,response.failed,response.incomplete,error",
+      "context_rule": "/previous_response_id",
+      "model_rule": "[/type=response.created]/response/model",
+      "text_rule": "[/type=response.output_text.delta]/delta",
+      "name": "v6-turn-with-request-fields",
+      "note": "长连接上的一轮:档位从这一轮的请求消息里读",
+      "request_message": "{\"type\":\"response.create\",\"previous_response_id\":\"resp_1\",\"reasoning\":{\"effort\":\"high\"},\"input\":[{\"text\":\"再来\"}]}",
+      "request_rules": [
+        "/reasoning/effort",
+        "/max_output_tokens"
+      ],
+      "messages": [
+        "{\"type\":\"response.created\",\"response\":{\"id\":\"resp_2\",\"model\":\"example-model-2\"}}",
+        "{\"delta\":\"Hi \\u4f60 好\",\"type\":\"response.output_text.delta\"}",
+        "{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\"}}"
+      ],
+      "response_body_b64": "ZXZlbnQ6IHJlc3BvbnNlLmNyZWF0ZWQKZGF0YTogeyJ0eXBlIjoicmVzcG9uc2UuY3JlYXRlZCIsInJlc3BvbnNlIjp7ImlkIjoicmVzcF8yIiwibW9kZWwiOiJleGFtcGxlLW1vZGVsLTIifX0KCmV2ZW50OiByZXNwb25zZS5vdXRwdXRfdGV4dC5kZWx0YQpkYXRhOiB7ImRlbHRhIjoiSGkgXHU0ZjYwIOWlvSIsInR5cGUiOiJyZXNwb25zZS5vdXRwdXRfdGV4dC5kZWx0YSJ9CgpldmVudDogcmVzcG9uc2UuY29tcGxldGVkCmRhdGE6IHsidHlwZSI6InJlc3BvbnNlLmNvbXBsZXRlZCIsInJlc3BvbnNlIjp7ImlkIjoicmVzcF8yIn19Cgo=",
+      "expected": {
+        "statement": "tee-exchange-v6\nnonce=djYtbm9uY2UtMDAwMDAxQQ==\nupstream-host=api.example.com\nupstream-path=/v1/responses\nhttp-method=GET\nhttp-status=101\nresp-content-type=\nrequest-body-sha256=72bce6a2a5a47c33a7c0719d314c689e0f2e008820cc44adca3446082255a8a6\nresponse-body-sha256=de00662efb87088a9c22db0f4ab938606e78bbb78f353dae2271888a6e6065da\nmodel-rule=[/type=response.created]/response/model\nresponse-model=example-model-2\ntext-rule=[/type=response.output_text.delta]/delta\nresponse-text-sha256=cf430edc7c96bbece72a7a44b0da9a9492137be520a0b97ee9cb5afe993b2ed4\nmessage-rule=event=/type;send=response.*,error;skip=response.metadata;end=response.completed,response.failed,response.incomplete,error\ncontext-rule=/previous_response_id\nrequest-context=resp_1\nrequest-field-rule=/reasoning/effort\nrequest-field-value=string:high\nrequest-field-rule=/max_output_tokens\nrequest-field-value=absent\n",
+        "statement_hex": "7465652d65786368616e67652d76360a6e6f6e63653d646a5974626d3975593255744d4441774d44417851513d3d0a757073747265616d2d686f73743d6170692e6578616d706c652e636f6d0a757073747265616d2d706174683d2f76312f726573706f6e7365730a687474702d6d6574686f643d4745540a687474702d7374617475733d3130310a726573702d636f6e74656e742d747970653d0a726571756573742d626f64792d7368613235363d373262636536613261356134376333336137633037313964333134633638396530663265303038383230636334346164636133343436303832323535613861360a726573706f6e73652d626f64792d7368613235363d646530303636326566623837303838613963323264623066346162393338363036653738626262373866333533646165323237313838386136653630363564610a6d6f64656c2d72756c653d5b2f747970653d726573706f6e73652e637265617465645d2f726573706f6e73652f6d6f64656c0a726573706f6e73652d6d6f64656c3d6578616d706c652d6d6f64656c2d320a746578742d72756c653d5b2f747970653d726573706f6e73652e6f75747075745f746578742e64656c74615d2f64656c74610a726573706f6e73652d746578742d7368613235363d636634333065646337633936626265636537326137613434623064613961393439323133376265353230613062393765653963623561666539393362326564340a6d6573736167652d72756c653d6576656e743d2f747970653b73656e643d726573706f6e73652e2a2c6572726f723b736b69703d726573706f6e73652e6d657461646174613b656e643d726573706f6e73652e636f6d706c657465642c726573706f6e73652e6661696c65642c726573706f6e73652e696e636f6d706c6574652c6572726f720a636f6e746578742d72756c653d2f70726576696f75735f726573706f6e73655f69640a726571756573742d636f6e746578743d726573705f310a726571756573742d6669656c642d72756c653d2f726561736f6e696e672f6566666f72740a726571756573742d6669656c642d76616c75653d737472696e673a686967680a726571756573742d6669656c642d72756c653d2f6d61785f6f75747075745f746f6b656e730a726571756573742d6669656c642d76616c75653d616273656e740a",
+        "request_body_sha256": "72bce6a2a5a47c33a7c0719d314c689e0f2e008820cc44adca3446082255a8a6",
+        "response_body_sha256": "de00662efb87088a9c22db0f4ab938606e78bbb78f353dae2271888a6e6065da",
+        "response_model": "example-model-2",
+        "response_text_sha256": "cf430edc7c96bbece72a7a44b0da9a9492137be520a0b97ee9cb5afe993b2ed4",
+        "request_context": "resp_1",
+        "request_fields": [
+          {
+            "rule": "/reasoning/effort",
+            "value": "string:high"
+          },
+          {
+            "rule": "/max_output_tokens",
+            "value": "absent"
+          }
+        ]
+      }
+    }
   ]
 }

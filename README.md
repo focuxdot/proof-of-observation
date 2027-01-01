@@ -33,7 +33,9 @@ For each request, the enclave:
    `tee-exchange-v3` statement also decodes the response `Content-Encoding` and signs the model and
    a hash of the answer text, taken by per-request rules that are signed with them, so both stay
    checkable when other parts of the response were changed. A `tee-exchange-v4` statement covers one
-   turn on a WebSocket connection that carries many;
+   turn on a WebSocket connection that carries many. `tee-exchange-v5` and `-v6` are v3 and v4 with
+   fields read from the request the enclave sent (the reasoning effort, say), so a user can compare
+   a setting of their own with what reached the upstream after a relay rewrote the request;
 4. attaches an **NSM attestation** binding the signing public key and the enclave's **PCR0** to
    the AWS Nitro root.
 

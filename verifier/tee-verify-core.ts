@@ -16,6 +16,8 @@
 //      再用同一规则从你收到的响应里重算,== 签名覆盖的 response_model / response_text_sha256
 //   ⑧ v4(WebSocket 连接上的一轮):签名里「哪些消息属于回答」和「接在哪条回答后面」的规则 == 本验证器认可的规则,
 //      否则网关可以挑一条漏掉部分消息的规则,而整包哈希照样对得上。⑤⑦ 不变:用户收到的就是被签名的那份字节
+//   ⑨ v5 / v6 请求参数(proof 带了才做):飞地从它发给上游的请求体里按规则读出的值(例如思考强度),签名覆盖。
+//      网关改写过请求后 ⑥ 对不上,这一项不受影响:只读签名里的值,规则须是本验证器对该 host+path 认可的
 // 全过 = 不是黑箱。任一不过 = 当场识破。
 //
 // 网关改过响应(例如 Claude 响应里的消息 ID)时整包哈希对不上,⑤ 不过;但 ⑦ 只看模型 ID 和回答文字,
@@ -24,13 +26,16 @@
 // 两档:full(给了 requestBody)= 多一项请求绑定(答的就是你这条请求);response-only = 只验响应未篡改 + 读 host。
 
 import { createPublicKey, verify as edVerify } from 'node:crypto';
-import { buildV2Statement, buildV3Statement, buildV4Statement, extractV3, sha256 } from './signing.ts';
+import {
+  buildV2Statement, buildV3Statement, buildV4Statement, buildV5Statement, buildV6Statement, extractV3, sha256,
+  validRequestFields, type RequestField,
+} from './signing.ts';
 // @ts-expect-error 纯 JS 零依赖模块
 import { verifyAttestationDoc as realVerifyAttestationDoc } from './verify-attestation-cose.mjs';
 
 // v2 proof 线格式(docs/tee-signing-v2-design.md §5)。前 9 字段(nonce…response_body_sha256)即签名载荷。
 export interface TeeProofWire {
-  v?: number; // 2 | 3 | 4
+  v?: number; // 2 | 3 | 4 | 5 | 6
   alg?: string;
   public_key: string; // base64 SPKI
   nonce: string; // base64
@@ -53,6 +58,8 @@ export interface TeeProofWire {
   message_rule?: string;
   context_rule?: string;
   request_context?: string;
+  // v5 / v6:飞地从发给上游的请求体里按规则读到的值,签名覆盖。
+  request_fields?: RequestField[];
 }
 
 /**
@@ -81,6 +88,22 @@ export const ACCEPTED_TURN_RULES: Record<string, Record<string, { message: strin
       message: 'event=/type;send=response.*,error;skip=response.metadata;end=response.completed,response.failed,response.incomplete,error',
       context: '/previous_response_id',
     },
+  },
+};
+
+/**
+ * 本验证器认可的请求字段规则(按签名覆盖的 host + path)。每条单独认可:一条规则只是请求体里的一个位置,
+ * 含义不依赖同一份声明里的其他规则,所以网关少签或多签几条不影响已认可的那些。不在表里的规则,值不算核对过。
+ */
+export const ACCEPTED_REQUEST_FIELD_RULES: Record<string, Record<string, string[]>> = {
+  'api.anthropic.com': {
+    '/v1/messages': [
+      '/output_config/effort',
+      '/messages/*/output_config/effort',
+      '/thinking/type',
+      '/thinking/budget_tokens',
+      '/max_tokens',
+    ],
   },
 };
 
@@ -149,6 +172,12 @@ export interface TeeVerifyResult {
     modelVerified: boolean;
     textVerified: boolean;
   };
+  // v5 / v6 签名覆盖的请求字段。verified = 声明验签通过、规则被认可、值读得出。
+  request?: { fields: VerifiedRequestField[] };
+}
+
+export interface VerifiedRequestField extends RequestField {
+  verified: boolean;
 }
 
 const b64 = (s: string): Buffer => Buffer.from(s, 'base64');
@@ -208,9 +237,12 @@ export function verifyTeeExchange(
   }
 
   // ⑦ v3 模型 ID / 回答文字。
-  const answer = t.v === 3 || t.v === 4 ? answerChecks(t, input.responseBody, signature.sigValid) : undefined;
+  const answer = typeof t.v === 'number' && t.v >= 3 && t.v <= 6 ? answerChecks(t, input.responseBody, signature.sigValid) : undefined;
   if (answer) checks.push(...answer.checks);
-  if (t.v === 4) checks.push(turnCheck(t, signature.sigValid));
+  if (isTurn(t)) checks.push(turnCheck(t, signature.sigValid));
+  // ⑨ v5 / v6 请求参数。
+  const request = hasRequestFields(t) ? requestFieldsCheck(t, signature.sigValid) : undefined;
+  if (request) checks.push(request.check);
 
   const ok = checks.length > 0 && checks.every((c) => c.ok);
   const answerOk = Boolean(answer?.summary?.modelVerified && answer.summary.textVerified)
@@ -229,8 +261,13 @@ export function verifyTeeExchange(
       respContentType: t.resp_content_type,
     },
     ...(answer?.summary ? { answer: answer.summary } : {}),
+    ...(request?.fields ? { request: { fields: request.fields } } : {}),
   };
 }
+
+// v4 / v6:WebSocket 连接上的一轮。v5 / v6:带请求字段。
+const isTurn = (t: TeeProofWire): boolean => t.v === 4 || t.v === 6;
+const hasRequestFields = (t: TeeProofWire): boolean => t.v === 5 || t.v === 6;
 
 function signedStatement(t: TeeProofWire): Buffer {
   const fields = {
@@ -243,23 +280,32 @@ function signedStatement(t: TeeProofWire): Buffer {
     requestBodySha256Hex: t.request_body_sha256,
     responseBodySha256Hex: t.response_body_sha256,
   };
-  if (t.v !== 3 && t.v !== 4) return buildV2Statement(fields);
+  if (typeof t.v !== 'number' || t.v < 3 || t.v > 6) return buildV2Statement(fields);
   const extracted = {
     modelRule: t.model_rule ?? '',
     responseModel: t.response_model ?? '',
     textRule: t.text_rule ?? '',
     responseTextSha256Hex: t.response_text_sha256 ?? '',
   };
-  return t.v === 3 ? buildV3Statement(fields, extracted) : buildV4Statement(fields, extracted, {
+  const turn = {
     messageRule: t.message_rule ?? '',
     contextRule: t.context_rule ?? '',
     requestContext: t.request_context ?? '',
-  });
+  };
+  // 写法不合法的请求字段不进声明:验签必然不过,不会把带换行的值拼成别的行。
+  const requestFields = validRequestFields(t.request_fields) ? t.request_fields : [];
+  if (t.v === 3) return buildV3Statement(fields, extracted);
+  if (t.v === 4) return buildV4Statement(fields, extracted, turn);
+  if (t.v === 5) return buildV5Statement(fields, extracted, requestFields);
+  return buildV6Statement(fields, extracted, turn, requestFields);
 }
 
 // 重建声明(用 proof 自报的字段值)→ 用绑定公钥验签;再核对收到的字节哈希 == 签名覆盖的响应体哈希。
 function verifySignatureCheck(t: TeeProofWire, responseBody: Buffer): { check: TeeCheck; sigValid: boolean } {
   try {
+    if (hasRequestFields(t) && !validRequestFields(t.request_fields)) {
+      return { sigValid: false, check: { name: '响应签名', ok: false, detail: '证明里的请求字段写法不合法(不是可信环境会签出来的形式)' } };
+    }
     const statement = signedStatement(t);
     const pub = createPublicKey({ key: b64(t.public_key), format: 'der', type: 'spki' });
     const sigOk = edVerify(null, statement, pub, b64(t.signature));
@@ -291,6 +337,67 @@ function turnCheck(t: TeeProofWire, sigValid: boolean): TeeCheck {
   };
 }
 
+// 规则写成用户认得的字段名:数组下标和 "*" 写成 [0]、[*],其余用点连接(messages[*].output_config.effort)。
+export function requestFieldName(rule: string): string {
+  return rule.split('/').slice(1)
+    .map((token) => token.replaceAll('~1', '/').replaceAll('~0', '~'))
+    .map((token, i) => (token === '*' || /^(0|[1-9][0-9]*)$/.test(token) ? `[${token}]` : `${i === 0 ? '' : '.'}${token}`))
+    .join('');
+}
+
+/** 值写成给人看的样子;`absent` 是「未传递」。 */
+export function requestFieldText(value: string): string {
+  if (value === 'absent') return '未传递';
+  if (value.startsWith('string:')) return value.slice('string:'.length);
+  if (value.startsWith('number:')) return value.slice('number:'.length);
+  if (value.startsWith('string-sha256:')) return `(较长或含非 ASCII 字符的字符串,SHA-256 ${value.slice('string-sha256:'.length, 'string-sha256:'.length + 12)}…)`;
+  return value;
+}
+
+const TOP_EFFORT_RULE = '/output_config/effort';
+const LAST_TURN_EFFORT_RULE = '/messages/*/output_config/effort';
+
+// v5 / v6:只读签名覆盖的值(用户手里没有网关发给上游的那份请求体,无从重算)。规则逐条按 host+path 核对;
+// 一条都不认可 = 不核对(给一条说明,不算失败)。认可的规则读不出值(unreadable / ambiguous)= 失败:
+// 上游按什么执行无法确认,不能当成「未传递」。
+function requestFieldsCheck(t: TeeProofWire, sigValid: boolean): { check: TeeCheck; fields?: VerifiedRequestField[] } {
+  const name = '请求参数';
+  if (!sigValid || !validRequestFields(t.request_fields)) return { check: { name, ok: false, detail: '声明验签未通过,请求参数不可信' } };
+  const accepted = new Set(ACCEPTED_REQUEST_FIELD_RULES[t.upstream_host.toLowerCase()]?.[t.upstream_path.split('?')[0] ?? t.upstream_path] ?? []);
+  const known = t.request_fields.filter((field) => accepted.has(field.rule));
+  const unread = known.find((field) => field.value === 'unreadable' || field.value === 'ambiguous');
+  const fields = t.request_fields.map((field) => ({ ...field, verified: !unread && accepted.has(field.rule) }));
+  if (known.length === 0) {
+    return { fields, check: { name, ok: true, detail: `未核对:签名里的请求字段规则不是本验证器对 ${t.upstream_host}${t.upstream_path} 认可的规则(其他检查项不受影响)` } };
+  }
+  if (unread) {
+    return {
+      fields,
+      check: {
+        name,
+        ok: false,
+        detail: unread.value === 'unreadable'
+          ? '可信环境读不出发给上游的请求体(不是它能解开的 JSON),请求参数无法确认'
+          : `发给上游的请求里 ${requestFieldName(unread.rule)} 所在的路径有成员重复出现,上游按哪一个执行无法确认`,
+      },
+    };
+  }
+  const value = (rule: string) => known.find((field) => field.rule === rule)?.value;
+  const top = value(TOP_EFFORT_RULE);
+  const last = value(LAST_TURN_EFFORT_RULE);
+  const differs = top !== undefined && last !== undefined && last !== 'absent' && last !== top
+    ? `;注意:对话里最后一条档位指令(${requestFieldText(last)})与顶层(${requestFieldText(top)})不同`
+    : '';
+  return {
+    fields,
+    check: {
+      name,
+      ok: true,
+      detail: `发给上游的请求里(签名覆盖):${known.map((field) => `${requestFieldName(field.rule)} = ${requestFieldText(field.value)}`).join(';')}${differs}`,
+    },
+  };
+}
+
 // v3:规则须是本验证器对该 host+path 认可的那条,再用同一规则从收到的响应里重算、与签名覆盖的值比对。
 // 值为空 = 飞地没覆盖这一项,不出检查项。规则不被认可 = 不核对(给一条说明,不算失败):整包哈希等其他项照常判定,
 // 只是不替网关选的规则背书 —— 否则网关换一条规则就能取一个误导性的字段。
@@ -314,7 +421,7 @@ function answerChecks(t: TeeProofWire, responseBody: Buffer, sigValid: boolean):
   }
   const checks: TeeCheck[] = [];
   // v4 的 content-type 是握手响应的,回答固定是 SSE。
-  const mine = extractV3(responseBody, { model: t.model_rule, text: t.text_rule }, t.v === 4 ? 'text/event-stream' : t.resp_content_type);
+  const mine = extractV3(responseBody, { model: t.model_rule, text: t.text_rule }, isTurn(t) ? 'text/event-stream' : t.resp_content_type);
   if (t.response_model) {
     summary.modelVerified = sigValid && mine.responseModel === t.response_model;
     checks.push({

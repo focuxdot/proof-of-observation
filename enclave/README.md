@@ -2,10 +2,12 @@
 
 The measured AWS Nitro enclave that performs **attested observation**: it terminates the
 upstream TLS connection *inside* the enclave,
-streams and hashes the response, and signs an observation over a `tee-exchange-v2` / `-v3` / `-v4`
+streams and hashes the response, and signs an observation over a `tee-exchange-v2` to `-v6`
 field-decomposition statement (Ed25519). For v3 it also decodes the response `Content-Encoding` and applies the
 per-request extraction rules for the model and the answer text. For v4 it passes the bytes of a WebSocket connection
-through, reads the messages in them and signs each turn on its own. The signing key is generated at boot and **never
+through, reads the messages in them and signs each turn on its own. For v5 and v6 it also reads the request
+it sends (decoded by its `Content-Encoding`, as the upstream reads it) at the places given by per-request rules
+and signs what it found there. The signing key is generated at boot and **never
 leaves the enclave**; an NSM attestation binds the signing public key + PCR0 to the AWS
 Nitro root.
 

@@ -15,11 +15,14 @@ import {
   TEE_PROOF_EVENT,
   WOKEY_SSE_TRANSPORT_KEEPALIVE_V1,
   ACCEPTED_EXTRACT_RULES,
+  ACCEPTED_REQUEST_FIELD_RULES,
   ACCEPTED_TURN_RULES,
+  requestFieldName,
+  requestFieldText,
   type TeeProofWire,
   type AttestationVerifier,
 } from './tee-verify-core.ts';
-import { buildV3Statement, buildV4Statement, computeV2SigningMaterial, extractV3, sha256 } from './signing.ts';
+import { buildV3Statement, buildV4Statement, buildV5Statement, computeV2SigningMaterial, extractV3, sha256 } from './signing.ts';
 
 const NONCE = Buffer.from('a-fresh-16b-nonce').toString('base64');
 const PCR0 = 'aeb9e595deadbeef';
@@ -792,5 +795,133 @@ describe('verifyTeeExchange v4 (one turn on a WebSocket connection)', () => {
 
   it('fails once the request context is edited', () => {
     expect(failed(verify(answer, {}, { request_context: '' }))).toContain('响应签名');
+  });
+});
+
+// v5:飞地从发给上游的请求体里按规则读到的值。验证方不重算,只读签名覆盖的值并核对规则。
+describe('verifyTeeExchange v5 (request fields)', () => {
+  const upstream = claudeStream('msg_01UPSTREAM', 'claude-opus-5-6', ['Hel', 'lo']);
+  const RULES = ACCEPTED_REQUEST_FIELD_RULES[CLAUDE_HOST]!['/v1/messages']!;
+  const fieldsOf = (values: Record<string, string>) => Object.entries(values).map(([rule, value]) => ({ rule, value }));
+  const FIELDS = fieldsOf({
+    '/output_config/effort': 'string:max',
+    '/messages/*/output_config/effort': 'string:max',
+    '/thinking/type': 'string:adaptive',
+    '/thinking/budget_tokens': 'absent',
+  });
+
+  function makeSignedV5(requestFields: Array<{ rule: string; value: string }>) {
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+    const pubB64 = publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+    const x = extractV3(upstream, CLAUDE_RULES, 'text/event-stream');
+    const fields = {
+      nonceB64: NONCE,
+      upstreamHost: CLAUDE_HOST,
+      upstreamPath: '/v1/messages',
+      httpMethod: 'POST',
+      httpStatus: 200,
+      respContentType: 'text/event-stream',
+      requestBodySha256Hex: sha256(REQUEST_BODY).toString('hex'),
+      responseBodySha256Hex: sha256(upstream).toString('hex'),
+    };
+    const proof: TeeProofWire = {
+      v: 5, alg: 'ed25519', public_key: pubB64, nonce: NONCE,
+      upstream_host: CLAUDE_HOST, upstream_path: '/v1/messages', http_method: 'POST', http_status: 200,
+      resp_content_type: 'text/event-stream',
+      request_body_sha256: fields.requestBodySha256Hex, response_body_sha256: fields.responseBodySha256Hex,
+      signature: edSign(null, buildV5Statement(fields, x, requestFields), privateKey).toString('base64'),
+      attestation: 'AA==', pcr0: PCR0,
+      model_rule: x.modelRule, response_model: x.responseModel, text_rule: x.textRule, response_text_sha256: x.responseTextSha256Hex,
+      request_fields: requestFields,
+    };
+    return { proof, pubB64 };
+  }
+  const verify = (proof: TeeProofWire, pubB64: string, responseBody: Buffer = upstream) => verifyTeeExchange(
+    { expectedPcr0: PCR0, responseBody, proof },
+    { verifyAttestationDoc: stubAtt({ publicKey: pubB64 }) },
+  );
+  const requestCheck = (r: ReturnType<typeof verify>) => r.checks.find((c) => c.name === '请求参数')!;
+
+  it('shows what the upstream was sent, with a field that was not sent as such', () => {
+    expect(RULES).toEqual(expect.arrayContaining(FIELDS.map((field) => field.rule)));
+    const { proof, pubB64 } = makeSignedV5(FIELDS);
+    const r = verify(proof, pubB64);
+    expect(r.ok).toBe(true);
+    expect(requestCheck(r).detail).toContain('output_config.effort = max');
+    expect(requestCheck(r).detail).toContain('thinking.budget_tokens = 未传递');
+    expect(requestCheck(r).detail).not.toContain('注意');
+    expect(r.request?.fields.every((field) => field.verified)).toBe(true);
+  });
+
+  it('still holds when the gateway rewrote the response, and fails when a value is changed', () => {
+    const { proof, pubB64 } = makeSignedV5(FIELDS);
+    const delivered = claudeStream('msg_01REWRITTEN', 'claude-opus-5-6', ['Hel', 'lo']);
+    const r = verify(proof, pubB64, delivered);
+    expect(r.ok).toBe(false);
+    expect(r.answerOk).toBe(true);
+    expect(requestCheck(r).ok).toBe(true);
+
+    const forged = { ...proof, request_fields: fieldsOf({ ...Object.fromEntries(FIELDS.map((f) => [f.rule, f.value])), '/output_config/effort': 'string:low' }) };
+    const bad = verify(forged, pubB64);
+    expect(bad.checks.find((c) => c.name === '响应签名')!.ok).toBe(false);
+    expect(requestCheck(bad).ok).toBe(false);
+    expect(bad.request).toBeUndefined();
+  });
+
+  it('refuses fields that are not written the way the enclave writes them', () => {
+    const { proof, pubB64 } = makeSignedV5(FIELDS);
+    for (const fields of [
+      undefined,
+      [],
+      [{ rule: '/output_config/effort', value: 'string:max\nrequest-field-rule=/x' }],
+      [{ rule: '/output_config/effort', value: 'max' }],
+      [{ rule: 'output_config', value: 'absent' }],
+      [{ rule: '/a', value: 'absent' }, { rule: '/a', value: 'absent' }],
+    ]) {
+      const r = verify({ ...proof, request_fields: fields as TeeProofWire['request_fields'] }, pubB64);
+      expect(r.checks.find((c) => c.name === '响应签名')!.ok).toBe(false);
+      expect(requestCheck(r).ok).toBe(false);
+    }
+  });
+
+  it('fails when the enclave could not read the request, and does not vouch for rules it does not accept', () => {
+    const unreadable = makeSignedV5(FIELDS.map((field) => ({ ...field, value: 'unreadable' })));
+    const r = verify(unreadable.proof, unreadable.pubB64);
+    expect(requestCheck(r).ok).toBe(false);
+    expect(r.answerOk).toBe(false);
+    expect(r.request?.fields.some((field) => field.verified)).toBe(false);
+
+    const twice = makeSignedV5(fieldsOf({ '/output_config/effort': 'ambiguous', '/thinking/type': 'string:adaptive' }));
+    expect(requestCheck(verify(twice.proof, twice.pubB64)).detail).toContain('output_config.effort');
+    expect(requestCheck(verify(twice.proof, twice.pubB64)).ok).toBe(false);
+
+    const other = makeSignedV5(fieldsOf({ '/system': 'string:max', '/output_config/effort': 'string:high' }));
+    const mixed = verify(other.proof, other.pubB64);
+    expect(mixed.ok).toBe(true);
+    expect(requestCheck(mixed).detail).not.toContain('system');
+    expect(mixed.request?.fields).toEqual([
+      { rule: '/system', value: 'string:max', verified: false },
+      { rule: '/output_config/effort', value: 'string:high', verified: true },
+    ]);
+
+    const none = makeSignedV5(fieldsOf({ '/system': 'string:max' }));
+    const unknown = verify(none.proof, none.pubB64);
+    expect(unknown.ok).toBe(true);
+    expect(requestCheck(unknown).detail).toContain('未核对');
+  });
+
+  it('points out a last directive in the conversation that differs from the top-level effort', () => {
+    const { proof, pubB64 } = makeSignedV5(fieldsOf({ '/output_config/effort': 'string:max', '/messages/*/output_config/effort': 'string:low' }));
+    const r = verify(proof, pubB64);
+    expect(requestCheck(r).ok).toBe(true);
+    expect(requestCheck(r).detail).toContain('注意');
+  });
+
+  it('writes rules and values the way a reader knows them', () => {
+    expect(requestFieldName('/messages/*/output_config/effort')).toBe('messages[*].output_config.effort');
+    expect(requestFieldName('/a~1b/0/c~0d')).toBe('a/b[0].c~d');
+    expect(requestFieldText('number:128000')).toBe('128000');
+    expect(requestFieldText('string:')).toBe('');
+    expect(requestFieldText('object')).toBe('object');
   });
 });
