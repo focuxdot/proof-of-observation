@@ -2129,6 +2129,10 @@ let loaded=null, trust={expectedPcr0:''}, trustLoaded=false, working=null, parti
 let runGen=0;        // 运行代次:后发的验证作废先前未跑完的动画
 let stepModals={};   // 步骤弹窗内容:键 = `段key:步key`(如 A:decode),每次验证重建
 let verificationRendered=false; // 已经展示过验证结果时,切换语言需要重绘动态区域。
+let loading=Promise.resolve();  // 载入队列:点「开始验证」时先等它走完
+let boxText='';                 // 粘贴框上一次处理过的内容;和框里现在的不同 = 有改动,null = 动过框、还没解析
+let fromPasteBox=false;         // 当前材料(或失败原因)来自粘贴框,而不是文件
+let loadFailure='';             // 最近一次载入失败的原因;成功为空
 
 // 术语词汇表:渲染后用 DOM 遍历给正文里关键术语的「首次出现」加悬浮解释(跳过 code/pre/a,绝不碰链接和代码)。
 function glossEntries(){
@@ -2461,9 +2465,12 @@ function refreshLoad(){
   $('btn-proof').classList.toggle('hidden',!ready); // 「查看 proof 数据」按钮随材料就绪出现(techPanel 永久隐藏,只作 JS 读值容器)
   $('dataPanel').classList.add('hidden'); // 数据处理演示只在点「验证」时出现;重新载入则收起
   // 原始材料/信任锚的原文 dump 已撤;改由「查看 proof 数据」按钮按需弹出解析后的 proof。
-  if(ready){
-    working=JSON.parse(JSON.stringify(loaded));
-  }
+  working=loaded?JSON.parse(JSON.stringify(loaded)):null; // 没有材料就一起清空,不留上一次的内容
+}
+// 撤下已显示的结论,并作废还没跑完的验证动画。
+function clearResult(){
+  runGen++; verificationRendered=false;
+  $('verdict').style.display='none'; $('beltPanel').classList.add('hidden');
 }
 function loadMsgKind(text){
   const s=String(text||'');
@@ -2540,28 +2547,56 @@ async function loadSseBytes(bytes,savedFileEncoding=null){
 async function ingestBytes(rawBytes){
   const decoded=decodeSavedCapture(rawBytes);
   const bytes=decoded.bytes;
-  try{ if(await loadMultipartBytes(bytes,decoded.encoding))return; if(await loadSseBytes(bytes,decoded.encoding))return; }catch(e){setLoadMsg(tt('proofParseFailed',e.message),'error');return;}
-  await ingest(td.decode(bytes));
+  try{ if(await loadMultipartBytes(bytes,decoded.encoding))return !!loaded; if(await loadSseBytes(bytes,decoded.encoding))return true; }catch(e){setLoadMsg(tt('proofParseFailed',e.message),'error');return false;}
+  return ingest(td.decode(bytes));
 }
+// 返回是否认出了可用内容(响应、proof 或信任锚);没认出时原因写在 loadMsg。
 async function ingest(text){
   const bytes=te.encode(text);
-  try{ if(await loadMultipartBytes(bytes))return; if(await loadSseText(text))return; }catch(e){setLoadMsg(tt('proofParseFailed',e.message),'error');return;}
+  try{ if(await loadMultipartBytes(bytes))return !!loaded; if(await loadSseText(text))return true; }catch(e){setLoadMsg(tt('proofParseFailed',e.message),'error');return false;}
   const looseProof=parseLooseProofData(text);
   if(looseProof){
     partialProof=looseProof; loaded=null;
     const gotPcr0=adoptExpectedPcr0(looseProof);
     setLoadMsg(tt('proofOnlyLoad',gotPcr0),'error');
     refreshLoad();
-    return;
+    return true;
   }
-  let o; try{o=JSON.parse(text);}catch{setLoadMsg(tt(diagnoseUnrecognizedCapture(text)),'error');return;}
+  let o; try{o=JSON.parse(text)||{};}catch{setLoadMsg(tt(diagnoseUnrecognizedCapture(text)),'error');return false;}
   if(o.proof&&o.responseBody_b64){loaded=o;partialProof=null;const gotPcr0=adoptExpectedPcr0(o);setLoadMsg(tt('bundleRecognized',gotPcr0),gotPcr0?'ok':'error');}
   else if(o.awsRootPublicKeyPem||o.expectedPcr0||o.expected_pcr0||o.pcr0){trust={expectedPcr0:expectedPcr0FromObject(o),awsRootPublicKeyPem:o.awsRootPublicKeyPem};trustLoaded=!!trust.expectedPcr0;setLoadMsg(trustLoaded?tt('trustRecognized'):tt('trustMissingPcr'),trustLoaded?'ok':'error');}
   else if(isProofWire(o)){partialProof=o; loaded=null; const gotPcr0=adoptExpectedPcr0(o); setLoadMsg(tt('proofOnlyLoad',gotPcr0),'error');}
-  else {setLoadMsg(tt(isPlainResponseBody(o)?'plainResponseBody':'notBundleOrTrust'),'error');return;}
+  else {setLoadMsg(tt(isPlainResponseBody(o)?'plainResponseBody':'notBundleOrTrust'),'error');return false;}
   refreshLoad();
+  return true;
 }
-const readFiles=(fs)=>{for(const f of fs)f.arrayBuffer().then(b=>ingestBytes(new Uint8Array(b)));};
+// 所有载入的统一入口,按先后排队。先撤下旧结论;这次什么都没认出时旧材料也清掉,
+// 保证结论只来自最近一次载入的内容。
+function load(parseInput,fromBox){
+  loading=loading.then(async()=>{
+    clearResult(); setLoadMsg('');
+    const before=loaded||partialProof;
+    let recognized=false;
+    try{ recognized=await parseInput(); }catch(e){ setLoadMsg(tt('proofParseFailed',e.message),'error'); }
+    if(!recognized){ loaded=null; partialProof=null; refreshLoad(); }
+    if(!recognized||(loaded||partialProof)!==before) fromPasteBox=fromBox; // 只补信任锚时,材料来源不变
+    loadFailure=recognized?'':$('loadMsg').textContent;
+  });
+}
+function loadBox(){
+  const text=boxText=$('pasteInput').value;
+  load(()=>text.trim()?ingest(text):false,true);
+}
+function readFiles(list){
+  const files=[...list];
+  if(!files.length)return;
+  boxText=$('pasteInput').value;    // 以文件为准:框里留着的旧内容不算新改动
+  load(async()=>{
+    let recognized=false;
+    for(const f of files) if(await ingestBytes(new Uint8Array(await f.arrayBuffer()))) recognized=true;
+    return recognized;
+  },false);
+}
 $('file').addEventListener('change',e=>readFiles(e.target.files));
 $('btn-proof').addEventListener('click',()=>{ showProofData(); });
 $('dataSteps').addEventListener('click',e=>{ if(e.target.closest('#dprev-body')) showResponseBody(); });
@@ -2570,7 +2605,11 @@ $('loadPanel').addEventListener('click',e=>{
   if(b) showRequestExample(b.getAttribute('data-example'));
 });
 // 粘贴即自动解析 —— 粘完直接出答案预览;不再需要单独的「解析」按钮(刷新页面即重来,也不要「清空」)。
-$('pasteInput').addEventListener('paste',()=>setTimeout(()=>{const v=$('pasteInput').value;if(v.trim())ingest(v);},20));
+$('pasteInput').addEventListener('paste',()=>{
+  boxText=null;
+  setTimeout(()=>{ if(boxText===null&&$('pasteInput').value.trim())loadBox(); },20);
+});
+$('pasteInput').addEventListener('input',()=>{ boxText=null; }); // 手动改字:点「开始验证」时再解析
 $('drop').addEventListener('click',()=>$('file').click());
 $('drop').addEventListener('dragover',e=>{e.preventDefault();$('drop').classList.add('hot');});
 $('drop').addEventListener('dragleave',()=>$('drop').classList.remove('hot'));
@@ -2640,9 +2679,10 @@ $('modalBody').addEventListener('click',e=>{
 // 让用户先直观看到"签名盖的就是这个响应哈希",再进逐关密码学验证。
 async function runDataProcessing(options={}){
   const animate=options.animate!==false, doScroll=options.scroll!==false;
-  const t=working.proof, el=$('dataSteps'); el.innerHTML=''; $('dataPanel').classList.remove('hidden');
+  const material=working;           // 中途可能载入别的内容,这次运行只用开始时的材料
+  const t=material.proof, el=$('dataSteps'); el.innerHTML=''; $('dataPanel').classList.remove('hidden');
   if(doScroll)$('dataPanel').scrollIntoView({behavior:'smooth',block:'start'});   // 点验证后把演示区提到显眼位置
-  if(!working.responseBody_b64){
+  if(!material.responseBody_b64){
     const card=document.createElement('div'); card.className='dstep';
     card.innerHTML='<div class="dhead">'+tt('missingBodyTitle')+'<span class="dim">proof-only</span></div>'+
       '<div class="dcmp">'+tt('missingBodyText',short(t.response_body_sha256))+'</div>';
@@ -2652,7 +2692,7 @@ async function runDataProcessing(options={}){
     else card.classList.add('show');
     return;
   }
-  const rb=b64ToBytes(working.responseBody_b64);
+  const rb=b64ToBytes(material.responseBody_b64);
   const rows=[{title:tt('responseBodyBytes'), bytes:rb, hash:bytesToHex(await sha256(rb)), signed:t.response_body_sha256}];
   for(const r of rows){
     const ok=r.hash===r.signed;
@@ -2661,8 +2701,8 @@ async function runDataProcessing(options={}){
     card.innerHTML='<div class="dhead">'+(ok?'✅':'❌')+' '+r.title+'<span class="dim">'+tt('bytes',r.bytes.length)+'</span></div>'+
       '<div class="dflow"><span class="dprev" id="dprev-body" title="'+escHtml(tt('fullBodyTitle'))+'">'+prev+(r.bytes.length>90?' <span class="dprev-more">'+tt('clickFull')+'</span>':'')+'</span><span class="darrow">— SHA256 →</span><span class="dhash">'+short(r.hash)+'</span></div>'+
       '<div class="dcmp">'+tt('compareSigned',short(r.signed),ok)+'</div>'+
-      (working._savedFileEncoding?'<div class="dcmp">'+tt('savedEncodingNote',working._savedFileEncoding,ok)+'</div>':'')+
-      (working._restoredLfLineEndings?'<div class="dcmp">'+tt('restoredLfNote',working._restoredLfLineEndings)+'</div>':'');
+      (material._savedFileEncoding?'<div class="dcmp">'+tt('savedEncodingNote',material._savedFileEncoding,ok)+'</div>':'')+
+      (material._restoredLfLineEndings?'<div class="dcmp">'+tt('restoredLfNote',material._restoredLfLineEndings)+'</div>':'');
     el.appendChild(card);
     if(animate){ requestAnimationFrame(()=>card.classList.add('show')); await sleep(750); }
     else card.classList.add('show');
@@ -2688,7 +2728,8 @@ async function runVerification(options={}){
 
   let res;
   try{ res=await runChecks(working,useTrust,$('nonce').value.trim()); }
-  catch(e){ showVerdictMessage('bad',tt('verifyException'),tt('verifyExceptionBody',e.message)); return; }
+  catch(e){ if(myGen===runGen)showVerdictMessage('bad',tt('verifyException'),tt('verifyExceptionBody',e.message)); return; }
+  if(myGen!==runGen) return;
 
   if(!rerender)$('verdict').innerHTML=tt('verifying2');
 
@@ -2773,6 +2814,7 @@ async function runVerification(options={}){
     else card.classList.add('show');
     if(doScroll)card.scrollIntoView({behavior:'smooth',block:'nearest'});
   }
+  if(myGen!==runGen) return;
 
   const v=$('verdict');
   const host=(working.proof&&working.proof.upstream_host)||L('(未知 host)','(unknown host)');
@@ -2880,10 +2922,12 @@ function rerenderVerificationForLanguage(){
   runVerification({animate:false, scroll:false, rerender:true}).catch(e=>showVerdictMessage('bad',tt('verifyException'),String(e&&e.message||e)));
 }
 
-// 「开始验证」一键搞定:粘贴框有内容就先解析,再跑验证。
+// 「开始验证」一键搞定:粘贴框的内容有变化就先解析,再跑验证。
 $('play').addEventListener('click',async()=>{
-  const v=$('pasteInput').value.trim();
-  if(!working && v) await ingest(v);           // 框里有内容但还没解析 → 现在解析(须等完,否则下面读到的是上一次的状态)
+  const text=$('pasteInput').value, v=text.trim();
+  // 手动改字、清空都不触发 paste,所以在这里看框里有没有改动;材料来自文件时,空框不算改动。
+  if(text!==boxText && (v||fromPasteBox)) loadBox();
+  await loading;                               // 须等解析完,否则下面读到的是上一次的状态
   if(working){ runVerification().catch(e=>showVerdictMessage('bad',tt('verifyException'),String(e&&e.message||e))); return; }
   if(partialProof){
     working={v:2,responseBody_b64:null,proof:partialProof,_source:'proof-only'};
@@ -2891,12 +2935,12 @@ $('play').addEventListener('click',async()=>{
     runVerification().catch(e=>showVerdictMessage('bad',tt('verifyException'),String(e&&e.message||e)));
     return;
   }
-  if(!v){
+  if(!v && !loadFailure){
     setLoadMsg(tt('noInputLoad'),'error');
     showVerdictMessage('warn',tt('noMaterialTitle'),tt('noMaterialBody'));
     return;
   }
-  const msg=$('loadMsg').textContent||tt('noRecognizedMaterial');
+  const msg=loadFailure||$('loadMsg').textContent||tt('noRecognizedMaterial');
   showVerdictMessage(partialProof?'warn':'bad', partialProof?tt('cannotFullVerifyTitle'):tt('cannotVerifyTitle'), msg);
   // 有内容却没解析成功:ingest 已在 loadMsg 写明原因(如只有 proof 缺正文),这里把原因同步放大到结论区。
 });
